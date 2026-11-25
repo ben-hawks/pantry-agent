@@ -58,6 +58,57 @@ def _made_cell(r, today: date) -> str:
             '<button name="made" value="0">Didn\'t</button></form>')
 
 
+def _idea_summary(svc: PantryService, row) -> str:
+    """Description and key facts under a meal idea's title."""
+    found = svc.db.get_suggestion(row["id"])
+    if not found:
+        return ""
+    idea = found[1]
+    facts = [f"{idea.prep_minutes} min"] + ([f"serves {idea.servings}"] if idea.servings else [])
+    buy = f'<br><span class="use_soon">Need to buy: {e(", ".join(idea.missing_items))}</span>' if idea.missing_items else ""
+    return (f'<p style="margin:6px 0 0">{e(idea.description)}</p>'
+            f'<p class="muted" style="margin:4px 0 0">{" · ".join(facts)}{buy}</p>')
+
+
+def _page(title: str, body: str) -> str:
+    return (f'<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" '
+            f'content="width=device-width,initial-scale=1"><title>{e(title)}</title><style>{CSS}'
+            '@media print{.noprint{display:none}body{background:#fff;color:#000}.card{border:none;padding:0}}'
+            f'</style></head><body><main>{body}</main></body></html>')
+
+
+def _recipe_page(svc: PantryService, sid: int) -> str | None:
+    found = svc.db.get_suggestion(sid)
+    if not found:
+        return None
+    row, idea = found
+    facts = [f"{idea.meal_type}, {idea.date}", f"about {idea.prep_minutes} min"]
+    if idea.servings:
+        facts.append(f"serves {idea.servings}")
+    lis = lambda xs: "".join(f"<li>{e(x)}</li>" for x in xs)
+    if idea.steps:
+        method = f"<h2>Steps</h2><ol>{lis(idea.steps)}</ol>"
+    else:
+        method = ('<div class="card noprint"><p>This idea was saved before Pantry Agent wrote full recipes.</p>'
+                  f'<form method="post" action="{sid}/write"><button class="primary">Write the recipe</button></form>'
+                  '<p class="muted">Takes about 20 seconds.</p></div>')
+    extras = []
+    if idea.uses_up:
+        extras.append(f"<b>Uses up:</b> {e(', '.join(idea.uses_up))}")
+    if idea.uses_pantry_items:
+        extras.append(f"<b>From your pantry:</b> {e(', '.join(idea.uses_pantry_items))}")
+    if idea.missing_items:
+        extras.append(f"<b>Need to buy:</b> {e(', '.join(idea.missing_items))}")
+    on_plan = {"accepted": "On the Beacon plan", "pending": "Waiting for a decision",
+               "rejected": "Passed on", "expired": "Expired"}.get(row["status"], row["status"])
+    body = (f'<p class="noprint"><a href="../">&larr; Pantry</a></p><h1>{e(idea.name)}</h1>'
+            f'<p class="muted">{e(" · ".join(facts))} · {e(on_plan)}</p><p>{e(idea.description)}</p>'
+            f'<h2>Ingredients</h2><ul>{lis(idea.ingredients)}</ul>{method}'
+            + (f'<div class="card"><p class="muted">{"<br>".join(extras)}</p></div>' if extras else "")
+            + '<p class="noprint"><button type="button" onclick="print()">Print</button></p>')
+    return _page(idea.name, body)
+
+
 def _costco_section(svc: PantryService) -> str:
     from .sources.costco_api import BOOKMARKLET
 
@@ -103,13 +154,15 @@ def create_app(svc: PantryService) -> FastAPI:
 
         ideas = "".join(
             f"""<div class="card"><b>{e(r['date'])} · {e(r['meal_type'])}: {e(r['name'])}</b>
+            {_idea_summary(svc, r)}
             <div class="row" style="margin-top:6px">
+            <a href="recipes/{r['id']}"><button type="button">Recipe</button></a>
             <form method="post" action="suggestions/{r['id']}/accept"><button class="primary">Add to Beacon</button></form>
             <form method="post" action="suggestions/{r['id']}/reject"><button>Not this</button></form></div></div>"""
             for r in pending) or '<p class="muted">No ideas waiting.</p>'
 
         rate = "".join(
-            f"""<tr><td>{e(r['date'])}</td><td>{e(r['name'])}</td><td>{_made_cell(r, today)}</td><td>
+            f"""<tr><td>{e(r['date'])}</td><td><a href="recipes/{r['id']}">{e(r['name'])}</a></td><td>{_made_cell(r, today)}</td><td>
             <form method="post" action="suggestions/{r['id']}/rate" class="row">
             {''.join(f'<button name="rating" value="{n}" {"class=primary" if r["rating"] == n else ""}>{n}</button>' for n in range(1, 6))}
             </form></td></tr>""" for r in accepted)
@@ -180,6 +233,20 @@ def create_app(svc: PantryService) -> FastAPI:
     async def rate(request: Request, sid: int, rating: int = Form(...)):
         svc.db.rate_suggestion(sid, max(1, min(5, rating)))
         return back(request)
+
+    @app.get("/recipes/{sid}", response_class=HTMLResponse)
+    async def recipe(sid: int):
+        page = _recipe_page(svc, sid)
+        return HTMLResponse(page) if page else HTMLResponse(_page("Not found", "<p>No such meal.</p>"), 404)
+
+    @app.post("/recipes/{sid}/write")
+    async def write_recipe(request: Request, sid: int):
+        try:
+            await svc.ensure_recipe(sid)
+        except Exception:
+            log.exception("writing the recipe for meal %s failed", sid)
+        prefix = request.headers.get("X-Ingress-Path", "").rstrip("/")
+        return RedirectResponse(f"{prefix}/recipes/{sid}", status_code=303)
 
     @app.post("/meals/{sid}/made")
     async def meal_made(request: Request, sid: int, made: int = Form(...)):

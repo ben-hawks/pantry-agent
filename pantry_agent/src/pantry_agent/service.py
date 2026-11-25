@@ -16,7 +16,7 @@ from .integrations.grocy import GrocyClient
 from .integrations.ha import ACTION_PREFIX, HomeAssistant
 from .inventory import Adjustment, PantryItem, Purchase, estimate, pantry_summary, restock_candidates
 from .llm import Claude
-from .models import ExtractedReceipt
+from .models import ExtractedReceipt, MealIdea
 from .sources import imap_mail, receipt_scan
 from .sources.email_html import email_to_llm_text
 
@@ -258,12 +258,38 @@ class PantryService:
             self.db.decide_suggestion(sid, "rejected")
             await self.publish_sensors()
             return "rejected"
-        notes = idea.description + (f"\nNeed to buy: {', '.join(idea.missing_items)}" if idea.missing_items else "")
+        if not idea.steps:  # older idea saved without a recipe: write it now
+            try:
+                idea = await self.ensure_recipe(sid)
+            except Exception:  # never block the meal on the recipe; it can be written later
+                log.exception("couldn't write the recipe for meal %s; adding it to Beacon without one", sid)
         entry_id = await self.beacon.add_meal(date=idea.date, meal_type=idea.meal_type, name=idea.name,
-                                              notes=notes, ingredients=idea.ingredients)
+                                              notes=beacon_notes(idea), ingredients=idea.ingredients)
         self.db.decide_suggestion(sid, "accepted", entry_id)
         await self.publish_sensors()
         return "added to Beacon"
+
+    async def ensure_recipe(self, sid: int) -> MealIdea:
+        """The idea's full recipe, writing it with Claude if it was saved without one.
+        If the meal is already on Beacon, its notes are refreshed with the steps."""
+        row, idea = self.db.get_suggestion(sid)
+        if idea.steps:
+            return idea
+        recipe = await asyncio.to_thread(
+            self.claude.write_recipe, name=idea.name, description=idea.description,
+            ingredients=idea.ingredients or idea.uses_pantry_items, prep_minutes=idea.prep_minutes,
+            household_notes=self.s.household_notes)
+        idea = idea.model_copy(update={"servings": recipe.servings, "ingredients": recipe.ingredients,
+                                       "steps": recipe.steps})
+        self.db.update_suggestion_payload(sid, idea)
+        if row["status"] == "accepted" and row["beacon_entry_id"]:
+            try:
+                if not await self.beacon.update_meal(row["beacon_entry_id"], notes=beacon_notes(idea),
+                                                     name=idea.name, ingredients=idea.ingredients):
+                    log.info("meal %s is no longer on the Beacon plan; recipe kept in the panel", sid)
+            except Exception:
+                log.exception("could not update Beacon with the recipe for meal %s", sid)
+        return idea
 
     async def vote(self, sid: int, person: str, approve: bool, comment: str = "") -> str:
         """One household member's answer. Applies the approval rule:
@@ -413,3 +439,13 @@ class PantryService:
             finally:
                 log.info("job %s: done", name)
 
+
+def beacon_notes(idea: MealIdea) -> str:
+    """What shows in the meal's Notes in Beacon: why it's planned, what to buy, and how to make it."""
+    parts = [idea.description]
+    if idea.missing_items:
+        parts.append("Need to buy: " + ", ".join(idea.missing_items))
+    if idea.steps:
+        head = f"Recipe ({idea.servings} servings, about {idea.prep_minutes} min):" if idea.servings else "Recipe:"
+        parts.append(head + "\n" + "\n".join(f"{n}. {step}" for n, step in enumerate(idea.steps, 1)))
+    return "\n\n".join(parts)

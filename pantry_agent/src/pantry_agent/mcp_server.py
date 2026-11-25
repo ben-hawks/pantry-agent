@@ -11,6 +11,7 @@ approval rule is met (default: everyone says yes).
 from __future__ import annotations
 
 from datetime import date, timedelta
+from typing import Any
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
@@ -95,6 +96,16 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         if token is None or not token.subject:
             return "not signed in: reconnect the Pantry Agent connector"
         return await svc.vote(suggestion_id, token.subject, approve, comment)
+
+    @mcp.tool(description="The full recipe for a meal idea or planned meal: ingredients with amounts, steps, "
+                          "servings and time. Writes it first if the idea was saved without one.")
+    async def get_recipe(suggestion_id: int) -> dict[str, Any]:
+        if not svc.db.get_suggestion(suggestion_id):
+            return {"error": "unknown meal"}
+        idea = await svc.ensure_recipe(suggestion_id)
+        return {"name": idea.name, "date": idea.date, "meal_type": idea.meal_type, "description": idea.description,
+                "servings": idea.servings, "prep_minutes": idea.prep_minutes, "ingredients": idea.ingredients,
+                "steps": idea.steps, "needs_buying": idea.missing_items}
 
     @mcp.tool(description="Planned meals whose day has passed and nobody has said whether they were made.")
     def meals_to_confirm() -> list[dict]:

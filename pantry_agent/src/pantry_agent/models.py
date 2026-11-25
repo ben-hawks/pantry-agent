@@ -70,14 +70,29 @@ class MealIdea(BaseModel):
         "mushrooms), copied exactly from the pantry list. Leave out anything it only uses some of: rice, "
         "spices, sauces, oils, a few eggs from a carton."))
     prep_minutes: int
+    servings: int = Field(description="How many people the ingredient amounts serve.")
+    steps: list[str] = Field(description=(
+        "The method as short numbered-in-order steps a home cook can follow: one action per step, with "
+        "times and temperatures (e.g. 'Bake at 425F for 12-15 min until the crust is golden'). No numbering "
+        "inside the text."))
 
     @model_validator(mode="before")
     @classmethod
     def _older_saved_ideas(cls, data):
-        # Suggestions saved before uses_up existed (pre-0.4.0) load with nothing to use up.
-        if isinstance(data, dict) and "uses_up" not in data:
-            data = {**data, "uses_up": []}
+        # Suggestions saved before uses_up (0.4.0) or recipes (0.5.0) existed still load;
+        # a recipe for those is written on demand.
+        if isinstance(data, dict):
+            data = {"uses_up": [], "servings": 0, "steps": [], **data}
         return data
+
+
+class Recipe(BaseModel):
+    """A recipe written later for a meal idea that was saved without one."""
+    servings: int = Field(description="How many people the ingredient amounts serve.")
+    ingredients: list[str] = Field(description="Ingredient lines with amounts for that many servings.")
+    steps: list[str] = Field(description=(
+        "The method as short numbered-in-order steps: one action per step, with times and temperatures. "
+        "No numbering inside the text."))
 
 
 class MealPlan(BaseModel):

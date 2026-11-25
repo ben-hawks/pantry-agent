@@ -58,6 +58,16 @@ A Home Assistant add-on that does four things:
    The token can read your Costco account's order history. It's stored only in the add-on's private database (`/data`), never in the add-on options or logs. This uses Costco's undocumented internal API, which may change or be blocked, and its use may conflict with Costco's terms; costco-mcp's README discusses the same trade-off.
 7. **Grocy (optional):** not needed, because Beacon has its own meal planner. If you install Grocy later, enable `grocy` to mirror stock into it, and see the grocy-mcp section below.
 
+## Meal ideas and recipes
+
+Every meal idea comes with a full recipe: ingredients with amounts for the stated servings, and numbered steps.
+
+- **Pantry panel:** idea cards show the description, time, servings and anything to buy. **Recipe** opens a printable recipe page; planned meals in **How were these?** link to theirs too.
+- **Beacon:** the meal's ingredient list is saved as a Beacon recipe, so Beacon's "add ingredients to grocery list" works. The steps go in the meal's **Notes**, after the description, because Beacon recipes have no field for steps.
+- **Claude:** the connector's `get_recipe` tool returns the recipe, so you can ask your Claude "what's the recipe for tonight?"
+
+Ideas saved before 0.5.0 have no steps. Their recipe page has a **Write the recipe** button; accepting one also writes it first, and refreshes Beacon's notes if the meal is already planned.
+
 ## After a meal: did you make it?
 
 Each meal idea lists the pantry items it **uses up entirely** (the pack of ground beef, the 8 oz of mushrooms), separately from ones it only dips into (rice, spices, a splash of milk). The morning after a planned meal (`meal_followup_at`, default 09:07) you get a notification:

@@ -14,7 +14,7 @@ from typing import TypeVar
 import anthropic
 from pydantic import BaseModel
 
-from .models import ExtractedReceipt, MealPlan, NormalizedBatch, ShoppingAdvice
+from .models import ExtractedReceipt, MealPlan, NormalizedBatch, Recipe, ShoppingAdvice
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -44,7 +44,14 @@ Priorities, in order:
 4. Do not repeat a meal from the recent list.
 Fill exactly the open slots you are given, one idea per slot.
 For each idea, list in uses_up only the pantry items the meal finishes completely, by their exact pantry
-names; items it uses part of stay out, since the household will still have them afterwards."""
+names; items it uses part of stay out, since the household will still have them afterwards.
+Write each idea as a complete, reliable recipe: ingredients with amounts for the stated servings (the
+household's usual number, 2-4 unless their notes say otherwise), and clear steps a home cook can follow
+without looking anything up."""
+
+RECIPE_SYSTEM = """You write home recipes for a household's planned meal. Use the ingredients they listed
+(they're from their pantry), add amounts, and write clear steps a home cook can follow without looking
+anything up: one action per step, with times, temperatures and doneness cues."""
 
 SHOPPING_SYSTEM = """You help a household restock groceries. Suggest items they are likely out of or about to run out of, staples they buy regularly, and anything needed for accepted upcoming meals. Prefer the store they usually buy each item from."""
 
@@ -125,6 +132,14 @@ class Claude:
             "Open slots to fill:\n" + "\n".join(f"- {s}" for s in slots)
         )
         return self._parse(model=self.model, system=MEALS_SYSTEM, schema=MealPlan, effort="medium",
+                           content=[{"type": "text", "text": text}])
+
+    def write_recipe(self, *, name: str, description: str, ingredients: list[str], prep_minutes: int,
+                     household_notes: str) -> Recipe:
+        text = (f"Meal: {name}\n{description}\nAbout {prep_minutes} minutes.\n\nIngredients they planned:\n"
+                + "\n".join(f"- {i}" for i in ingredients)
+                + f"\n\n<household_notes>\n{household_notes or '(none)'}\n</household_notes>")
+        return self._parse(model=self.model, system=RECIPE_SYSTEM, schema=Recipe, effort="medium",
                            content=[{"type": "text", "text": text}])
 
     def shopping_advice(self, *, pantry: str, preferences: str, upcoming_meals: str) -> ShoppingAdvice:

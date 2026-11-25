@@ -37,7 +37,15 @@ class FakeClaude:
         d, mt = slots[0].split(" ")
         return MealPlan(ideas=[MealIdea(name="Mushroom stroganoff", meal_type=mt, date=d, description="Uses mushrooms.",
                                         ingredients=["8 oz mushrooms", "egg noodles"], uses_pantry_items=["baby bella mushrooms"],
-                                        missing_items=["egg noodles"], prep_minutes=30)])
+                                        missing_items=["egg noodles"], prep_minutes=30, servings=2,
+                                        steps=["Boil the noodles.", "Brown the mushrooms in butter, 6-8 min.",
+                                               "Stir in sour cream and toss with the noodles."])])
+
+    def write_recipe(self, *, name, description, ingredients, prep_minutes, household_notes):
+        from pantry_agent.models import Recipe
+        self.recipes_written = getattr(self, "recipes_written", []) + [name]
+        return Recipe(servings=3, ingredients=[f"{i} (measured)" for i in ingredients],
+                      steps=[f"Prepare {name.lower()}.", "Serve hot."])
 
 
 def receipt(lines, order="A1"):

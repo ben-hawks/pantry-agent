@@ -91,5 +91,19 @@ class BeaconClient:
         await self._put(MEAL_PLAN_KEY, merge_meal_plan(await self.meal_plan(), [entry]))
         return entry["id"]
 
+    async def update_meal(self, entry_id: str, *, notes: str, name: str, ingredients: list[str]) -> bool:
+        """Refresh a meal we placed earlier (e.g. once its recipe is written). Returns False
+        if it's no longer on the plan (someone removed or replaced it in Beacon)."""
+        await self._put(RECIPES_KEY, upsert_recipe(await self._get(RECIPES_KEY),
+                                                   {"id": recipe_id_for(name), "name": name,
+                                                    "ingredients": ingredients}))
+        plan = await self.meal_plan()
+        for entry in plan:
+            if entry.get("id") == entry_id:
+                entry["notes"] = notes
+                await self._put(MEAL_PLAN_KEY, plan)
+                return True
+        return False
+
     async def aclose(self) -> None:
         await self._http.aclose()

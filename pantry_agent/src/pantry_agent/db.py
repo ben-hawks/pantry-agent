@@ -236,6 +236,9 @@ class Database:
         return self.query("SELECT * FROM meal_suggestions WHERE status = 'accepted' AND made IS NULL "
                           "AND date < ? ORDER BY date", (before,))
 
+    def update_suggestion_payload(self, sid: int, idea: MealIdea) -> None:
+        self.execute("UPDATE meal_suggestions SET payload = ? WHERE id = ?", (idea.model_dump_json(), sid))
+
     def set_meal_field(self, sid: int, **fields: Any) -> None:
         cols = ", ".join(f"{k} = ?" for k in fields)
         self.execute(f"UPDATE meal_suggestions SET {cols} WHERE id = ?", (*fields.values(), sid))
