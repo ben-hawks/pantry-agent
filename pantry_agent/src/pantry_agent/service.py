@@ -127,7 +127,7 @@ class PantryService:
                                    "costco.com asked for a verification code, so receipts weren't imported.")
             return 0
         except (CostcoLoginFailed, CostcoScrapeFailed) as e:
-            log.error("costco.com: %s (details in /data/costco-debug/latest.json)", e)
+            log.error("costco.com: %s (diagnostics logged above; screenshot in the Pantry panel)", e)
             return 0
         added = 0
         for r in receipts:

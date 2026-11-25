@@ -167,19 +167,64 @@ class _Capture:
             self.got_auth.set()
 
 
-async def _write_debug(debug_dir: Path, page, capture: _Capture, error: str) -> None:
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+_LONG_NUMBER = re.compile(r"\b\d{6,}\b")
+
+_PAGE_FACTS_JS = """() => {
+  const vis = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+  const txt = e => (e.innerText || e.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 200);
+  return {
+    fields: [...document.querySelectorAll('input, select, textarea')].filter(vis).map(e =>
+      ({tag: e.tagName.toLowerCase(), type: e.type || null, id: e.id || null, name: e.name || null})),
+    buttons: [...document.querySelectorAll('button, input[type=submit], a[role=button]')].filter(vis)
+      .map(e => ({id: e.id || null, text: txt(e) || e.value || null})).slice(0, 15),
+    messages: [...document.querySelectorAll('.error, [role=alert], .alert, [aria-live], .pageLevel, .itemLevel')]
+      .filter(vis).map(txt).filter(Boolean).slice(0, 10),
+    headings: [...document.querySelectorAll('h1, h2, h3')].filter(vis).map(txt).filter(Boolean).slice(0, 10),
+    frames: [...document.querySelectorAll('iframe')].map(f => (f.src || '').split('?')[0]).filter(Boolean),
+    captcha: !!document.querySelector('[class*=captcha i], [id*=captcha i], iframe[src*=captcha i]'),
+    text: (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 800),
+    storage_keys: {local: Object.keys(localStorage), session: Object.keys(sessionStorage)},
+  };
+}"""
+
+
+def _mask(value: Any) -> Any:
+    """Mask emails and long numbers (membership, card) anywhere in collected text."""
+    if isinstance(value, str):
+        return _LONG_NUMBER.sub("<number>", _EMAIL.sub("<email>", value))
+    if isinstance(value, list):
+        return [_mask(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _mask(v) for k, v in value.items()}
+    return value
+
+
+async def collect_diagnostics(page, capture: "_Capture", error: str) -> dict[str, Any]:
+    """What the scraper saw: never field values, cookies or tokens; URLs without query strings."""
+    info: dict[str, Any] = {"error": error, "url": page.url.split("?")[0].split("#")[0]}
+    try:
+        info["title"] = await page.title()
+        info.update(await page.evaluate(_PAGE_FACTS_JS))
+    except Exception as e:  # page closed or navigating
+        info["page_error"] = f"{type(e).__name__}: {e}"
+    info["api_requests_seen"] = capture.seen[-40:]
+    info["captured_header_names"] = sorted(capture.headers or {})
+    return _mask(info)
+
+
+async def _write_debug(debug_dir: Path, page, capture: "_Capture", error: str) -> dict[str, Any]:
+    info = await collect_diagnostics(page, capture, error)
+    # Primary output: the add-on log, which is easy to read from Home Assistant.
+    log.error("costco.com diagnostics (also in the Pantry panel > Costco diagnostics):\n%s",
+              json.dumps(info, indent=2))
     try:
         debug_dir.mkdir(parents=True, exist_ok=True)
-        storage = await page.evaluate(
-            "() => ({local: Object.keys(localStorage), session: Object.keys(sessionStorage)})")
-        info = {"error": error, "url": page.url, "title": await page.title(),
-                "api_requests_seen": capture.seen[-40:], "storage_keys": storage,
-                "captured_header_names": sorted(capture.headers or {})}
         (debug_dir / "latest.json").write_text(json.dumps(info, indent=2))
         await page.screenshot(path=str(debug_dir / "latest.png"), full_page=True)
-        log.error("costco.com scrape failed; diagnostics in %s", debug_dir)
     except Exception:
-        log.exception("could not write Costco diagnostics")
+        log.exception("could not save Costco diagnostics files")
+    return info
 
 
 def _on_signin(url: str) -> bool:

@@ -162,7 +162,8 @@ async def fake_costco():
     async def logon(request):
         if request.cookies.get("session") == "ok":
             raise web.HTTPFound("/")
-        err = '<div class="error">Your email address or password is incorrect.</div>' if "error" in request.query else ""
+        err = ('<div class="error">Your email address or password is incorrect.</div>'
+               '<p>Signing in as ben@example.com, member 111222333444</p>') if "error" in request.query else ""
         return web.Response(text=LOGON.format(error=err), content_type="text/html")
 
     async def signin(request):
@@ -224,12 +225,32 @@ async def test_full_flow_like_the_real_site(fake_costco, tmp_path):
     assert calls["detail"] == ["21134300100000001"] and calls["rejected"] == []
 
 
-async def test_wrong_password_reports_site_message_and_writes_diagnostics(fake_costco, tmp_path):
+async def test_wrong_password_reports_site_message_and_logs_diagnostics(fake_costco, tmp_path, caplog):
+    import httpx
+
+    from pantry_agent.web import create_app
+
     site, api, _ = fake_costco
     with pytest.raises(CostcoLoginFailed, match="password is incorrect"):
         await fetch_warehouse_receipts("ben@example.com", "wrong", tmp_path / "costco-profile", 180,
                                        **_opts(site, api))
-    info = json.loads((tmp_path / "costco-debug/latest.json").read_text())
-    assert info["error"].startswith("CostcoLoginFailed") and "/LogonForm" in info["url"]
+    logged = next(r.getMessage() for r in caplog.records if "costco.com diagnostics" in r.getMessage())
+    info = json.loads(logged.split("\n", 1)[1])
+    assert info["error"].startswith("CostcoLoginFailed") and info["url"].endswith("/LogonForm")
+    assert {"tag": "input", "type": "password", "id": "password", "name": "p"} in info["fields"]
+    assert any("password is incorrect" in m for m in info["messages"])
+    assert "<email>" in info["text"] and "<number>" in info["text"]
+    for secret in ("wrong", "ben@example.com", "111222333444", "error=1"):
+        assert secret not in logged  # no typed values, emails, long numbers or query strings
+    assert json.loads((tmp_path / "costco-debug/latest.json").read_text()) == info
     assert (tmp_path / "costco-debug/latest.png").exists()
-    assert "wrong" not in json.dumps(info)  # no secrets in diagnostics
+
+    # The Pantry panel shows the same diagnostics and the screenshot.
+    class S:  # minimal stand-in for the service: the debug page only needs settings
+        class s:
+            data_dir = tmp_path
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(S)), base_url="http://p") as http:
+        page = (await http.get("/costco-debug")).text
+        assert "password is incorrect" in page and 'src="costco-debug.png"' in page
+        png = await http.get("/costco-debug.png")
+        assert png.status_code == 200 and png.content[:4] == b"\x89PNG"

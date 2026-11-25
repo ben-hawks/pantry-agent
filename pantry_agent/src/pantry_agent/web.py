@@ -109,6 +109,7 @@ def create_app(svc: PantryService) -> FastAPI:
           <form method="post" action="run/suggest"><button class="primary">Suggest meals now</button></form>
           <form method="post" action="run/email"><button>Check email</button></form>
           <form method="post" action="run/costco"><button>Check costco.com</button></form>
+          <a href="costco-debug" class="muted">Costco diagnostics</a>
         </div>
         <h2>Meal ideas</h2>{ideas}
         <h2>Scan a receipt</h2>
@@ -169,6 +170,31 @@ def create_app(svc: PantryService) -> FastAPI:
         if job in jobs:
             _background(svc, job, jobs[job])
         return back(request)
+
+    debug_dir = svc.s.data_dir / "costco-debug"
+
+    @app.get("/costco-debug", response_class=HTMLResponse)
+    async def costco_debug() -> str:
+        f = debug_dir / "latest.json"
+        if not f.exists():
+            body = '<p class="muted">No Costco failures recorded.</p>'
+        else:
+            when = datetime.fromtimestamp(f.stat().st_mtime).strftime("%b %d %H:%M")
+            body = (f'<p class="muted">Last failure: {when}. Fields, messages and page text are what the '
+                    f'scraper saw; typed values, cookies and tokens are never recorded.</p>'
+                    f'<div class="card scroll"><pre>{e(f.read_text())}</pre></div>'
+                    + ('<h2>Screenshot</h2><img src="costco-debug.png" style="max-width:100%;border:1px solid var(--line)">'
+                       if (debug_dir / "latest.png").exists() else ""))
+        return (f'<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" '
+                f'content="width=device-width,initial-scale=1"><title>Costco diagnostics</title>'
+                f'<style>{CSS}</style></head><body><main><p><a href="./">&larr; Pantry</a></p>'
+                f'<h1>Costco diagnostics</h1>{body}</main></body></html>')
+
+    @app.get("/costco-debug.png")
+    async def costco_debug_png():
+        from fastapi.responses import FileResponse, Response
+        f = debug_dir / "latest.png"
+        return FileResponse(f, media_type="image/png") if f.exists() else Response(status_code=404)
 
     @app.get("/api/pantry")
     async def api_pantry():
