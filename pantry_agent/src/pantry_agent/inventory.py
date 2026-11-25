@@ -78,7 +78,11 @@ def days_per_unit(purchases: list[Purchase]) -> float | None:
 
 
 def estimate(purchases: Iterable[Purchase], adjustments: Iterable[Adjustment] = (),
-             today: date | None = None, use_soon_days: int = 3, history_days: int = 120) -> list[PantryItem]:
+             today: date | None = None, use_soon_days: int = 3, history_days: int = 120,
+             drop_expired_after_days: int | None = 30) -> list[PantryItem]:
+    """Current pantry estimate. Items that expired more than `drop_expired_after_days`
+    ago are left out (None keeps them); purchase history is never deleted, so a
+    new purchase brings the item straight back."""
     today = today or date.today()
     by_product: dict[int, list[Purchase]] = {}
     for p in purchases:
@@ -123,6 +127,9 @@ def estimate(purchases: Iterable[Purchase], adjustments: Iterable[Adjustment] = 
 
         # Drop long-gone, never-repurchased items so the pantry view stays useful.
         if status in ("expired", "likely_out") and (today - last_day).days > history_days:
+            continue
+        if (status == "expired" and drop_expired_after_days is not None
+                and (today - spoils_on).days > drop_expired_after_days):
             continue
 
         stores: dict[str, int] = {}

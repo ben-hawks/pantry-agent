@@ -143,6 +143,8 @@ def create_app(svc: PantryService) -> FastAPI:
           <button class="primary">Upload</button></form>
           <p class="muted">Photo or PDF of any store receipt. Files dropped in {e(svc.s.receipts_dir)} are read too.</p></div>
         <h2>In the house (estimated)</h2>
+        <p class="muted">Expired items disappear from this list {svc.s.drop_expired_after_days} days after they
+        expire (option <code>drop_expired_after_days</code>). Purchase history is kept for learning.</p>
         <div class="card scroll"><table><tr><th>Item</th><th>Status</th><th>Gone in</th><th>Kept · store · bought</th><th></th></tr>
         {rows or '<tr><td colspan=5 class="muted">No purchases yet.</td></tr>'}</table></div>
         <h2>How were these?</h2><div class="card scroll"><table>{rate or '<tr><td class="muted">Rate accepted meals here to teach it what you like.</td></tr>'}</table></div>

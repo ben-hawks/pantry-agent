@@ -92,6 +92,7 @@ class Settings(BaseModel):
     plan_days_ahead: int = 3
     meal_types: list[MealType] = Field(default_factory=lambda: ["Dinner"])
     household_notes: str = ""
+    drop_expired_after_days: int = 30  # hide expired items from the pantry this long after they expire
     mcp: McpOptions = Field(default_factory=McpOptions)
 
     # Not user options: runtime paths and HA access.

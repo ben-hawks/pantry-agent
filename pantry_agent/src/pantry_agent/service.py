@@ -195,7 +195,7 @@ class PantryService:
                      for r in self.db.purchase_history()]
         adjustments = [Adjustment(r["product_id"], date.fromisoformat(r["at"]), r["kind"])
                        for r in self.db.adjustments()]
-        return estimate(purchases, adjustments)
+        return estimate(purchases, adjustments, drop_expired_after_days=self.s.drop_expired_after_days)
 
     async def publish_sensors(self) -> None:
         items = self.pantry()

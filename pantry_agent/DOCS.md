@@ -25,7 +25,7 @@ A Home Assistant add-on that does four things:
 | `sources/costco_api.py` | Costco warehouse receipts from Costco's order API, using a sign-in token from your own browser. In-warehouse trips never send email, so this is the only automatic way to get them. Approach adapted from [costco-mcp](https://github.com/thehesiod/costco-mcp) (MIT). |
 | `sources/receipt_scan.py` | Photos and PDFs uploaded in the Pantry panel or dropped into `/share/pantry_agent/receipts`, read with Claude vision. |
 | `llm.py` | Every Claude call: structured outputs, adaptive thinking, and server-side refusal fallback. Products are normalized once per store and raw name, then cached. |
-| `inventory.py` | Each purchase runs out at whichever comes first: spoilage (shelf life) or consumption (median gap between repeat purchases ÷ quantity). Household corrections ("used up", "still have") override the estimate. |
+| `inventory.py` | Each purchase runs out at whichever comes first: spoilage (shelf life) or consumption (median gap between repeat purchases ÷ quantity). Household corrections ("used up", "still have") override the estimate. Items that expired more than `drop_expired_after_days` (default 30) ago are hidden; their purchase history is kept for learning, and buying the item again brings it back. |
 | `preferences.py` | Accepted, rejected and rated meals plus most-bought foods are fed into meal planning. |
 | `integrations/beacon.py` | Writes meals and recipes with the same merge rules as Beacon's own `beacon_set_meal_plan`. Only open slots are filled. |
 | `mcp_server.py` | Remote MCP connector with per-person voting, so two Claude Duets can coordinate (see below). |

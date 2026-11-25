@@ -63,3 +63,30 @@ def test_usual_store():
           buy(6, "paper towels", 5, shelf=60, store="walmart")]
     [item] = estimate(ps, today=TODAY)
     assert item.usual_store == "costco"
+
+
+def test_expired_items_drop_off_after_grace_period():
+    # Spinach (5-day shelf life): expired 10 days ago is still listed, so you can toss it.
+    [item] = estimate([buy(7, "spinach", 15, shelf=5)], today=TODAY)
+    assert item.status == "expired"
+    # Expired 31 days ago: hidden.
+    assert estimate([buy(7, "spinach", 36, shelf=5)], today=TODAY) == []
+    # Exactly 30 days: still listed (cutoff is "more than").
+    assert len(estimate([buy(7, "spinach", 35, shelf=5)], today=TODAY)) == 1
+    # Configurable, and None keeps everything (subject to the long-gone rule).
+    assert estimate([buy(7, "spinach", 15, shelf=5)], today=TODAY, drop_expired_after_days=7) == []
+    assert len(estimate([buy(7, "spinach", 36, shelf=5)], today=TODAY, drop_expired_after_days=None)) == 1
+
+
+def test_rebuying_brings_an_expired_item_back_and_history_is_kept():
+    old = buy(7, "spinach", 60, shelf=5)
+    assert estimate([old], today=TODAY) == []
+    [item] = estimate([old, buy(7, "spinach", 1, shelf=5)], today=TODAY)
+    assert item.status == "fresh" and item.purchase_count == 2  # the old purchase still counts
+
+
+def test_used_up_items_are_not_affected():
+    # "Likely out" isn't "expired": regular buys stay visible for restocking.
+    ps = [buy(2, "2% milk", d, shelf=14) for d in (21, 14, 7)]
+    [item] = estimate(ps, today=TODAY, drop_expired_after_days=0)
+    assert item.status == "likely_out"
