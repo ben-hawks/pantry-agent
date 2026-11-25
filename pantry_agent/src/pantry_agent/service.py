@@ -31,6 +31,7 @@ class PantryService:
         self.beacon = BeaconClient(settings.beacon_url)
         self.grocy = GrocyClient(settings.grocy.url, settings.grocy.api_key) if settings.grocy.enabled else None
         self._lock = asyncio.Lock()  # one ingest/plan job at a time
+        self.oauth = None  # set when the MCP connector runs (see __main__.serve_mcp)
 
     # ---- ingest -------------------------------------------------------------
 
@@ -223,7 +224,7 @@ class PantryService:
             return "unknown suggestion"
         if found[0]["status"] != "pending":
             return f"already {found[0]['status']}"
-        members = self.s.mcp.household
+        members = self.s.mcp.names
         match = next((m for m in members if m.lower() == person.strip().lower()), None)
         if match is None:
             return f"unknown person; expected one of {', '.join(members)}"

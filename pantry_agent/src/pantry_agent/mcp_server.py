@@ -12,23 +12,62 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, RedirectResponse
 
 from .inventory import restock_candidates
+from .oauth import SCOPE, HomeAssistantLogin, PantryOAuthProvider, household_matcher
 from .service import PantryService
 
 INSTRUCTIONS = """Pantry Agent tracks this household's groceries (from Walmart, Costco and ALDI receipts),
 estimates what is still in the house, and proposes meals that use food before it spoils.
 
-Household coordination: every member answers meal ideas separately. When you see ideas in
-list_meal_ideas that your person has not voted on, ask them (one short message, with the day,
-the meal, and anything that needs buying), then record their answer with vote_on_meal_idea using
-their name. Do not vote on someone's behalf without asking them. Approved meals are added to the
-family's Beacon calendar automatically once the household rule is met."""
+Household coordination: each member answers meal ideas separately, through their own Claude.
+This connector is signed in as one person (see whoami), and votes always count for that person.
+When list_meal_ideas shows ideas still waiting on your person, ask them in one short message
+(the day, the meal, and anything that needs buying), then record their answer with
+vote_on_meal_idea. Never vote without asking. Approved meals go on the family's Beacon calendar
+automatically once the household's approval rule is met."""
 
 
-def build_mcp(svc: PantryService) -> MCPServer:
-    mcp = MCPServer(name="Pantry Agent", instructions=INSTRUCTIONS, version="0.1.0")
+def build_provider(svc: PantryService) -> PantryOAuthProvider:
+    o = svc.s.mcp
+    base = o.public_url.rstrip("/")
+    ha = HomeAssistantLogin(public_url=o.ha_public_url, internal_url=o.ha_internal_url,
+                            client_id=f"{base}/", redirect_uri=f"{base}/ha/callback")
+    return PantryOAuthProvider(svc.db, ha, household_matcher(o.household), resource_url=f"{base}/mcp",
+                               allowed_redirect_hosts=o.allowed_redirect_hosts)
+
+
+def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -> MCPServer:
+    """With a provider, every MCP request needs an OAuth token from that provider."""
+    auth = None
+    if provider is not None:
+        base = svc.s.mcp.public_url.rstrip("/")
+        auth = AuthSettings(
+            issuer_url=base, resource_server_url=f"{base}/mcp", validate_token_resource=True,
+            required_scopes=[SCOPE],
+            client_registration_options=ClientRegistrationOptions(enabled=True, valid_scopes=[SCOPE],
+                                                                  default_scopes=[SCOPE]),
+            revocation_options=RevocationOptions(enabled=True),
+        )
+    mcp = MCPServer(name="Pantry Agent", instructions=INSTRUCTIONS, version="0.2.0",
+                    auth=auth, auth_server_provider=provider)
+
+    if provider is not None:
+        @mcp.custom_route("/ha/callback", methods=["GET"])
+        async def ha_callback(request: Request):
+            q = request.query_params
+            try:
+                url = await provider.complete_ha_login(q.get("code"), q.get("state"), q.get("error"))
+            except Exception as e:  # expired/unknown state or HA unreachable
+                return HTMLResponse(f"<h1>Pantry Agent sign-in failed</h1><p>{type(e).__name__}: "
+                                    f"{getattr(e, 'error_description', None) or e}</p>", status_code=400)
+            return RedirectResponse(url, status_code=302)
 
     @mcp.tool(description="Meal ideas waiting for answers, with who has voted and who hasn't.")
     def list_meal_ideas() -> list[dict]:
@@ -41,14 +80,22 @@ def build_mcp(svc: PantryService) -> MCPServer:
                 "description": idea.description, "prep_minutes": idea.prep_minutes,
                 "uses_from_pantry": idea.uses_pantry_items, "needs_buying": idea.missing_items,
                 "votes": {p: {"approve": v, "comment": c} for p, (v, c) in votes.items()},
-                "waiting_on": [m for m in svc.s.mcp.household if m not in votes],
+                "waiting_on": [m for m in svc.s.mcp.names if m not in votes],
             })
         return out
 
-    @mcp.tool(description="Record one household member's answer to a meal idea. `person` is their "
-                          "name as listed in the household; `comment` is optional (e.g. 'not pork this week').")
-    async def vote_on_meal_idea(suggestion_id: int, person: str, approve: bool, comment: str = "") -> str:
-        return await svc.vote(suggestion_id, person, approve, comment)
+    @mcp.tool(description="Record the signed-in person's answer to a meal idea. `comment` is optional "
+                          "(e.g. 'not pork this week').")
+    async def vote_on_meal_idea(suggestion_id: int, approve: bool, comment: str = "") -> str:
+        token = get_access_token()
+        if token is None or not token.subject:
+            return "not signed in: reconnect the Pantry Agent connector"
+        return await svc.vote(suggestion_id, token.subject, approve, comment)
+
+    @mcp.tool(description="Who this connector is signed in as.")
+    def whoami() -> str:
+        token = get_access_token()
+        return token.subject if token and token.subject else "not signed in"
 
     @mcp.tool(description="What's estimated to be in the house. status: use_soon, fresh, expired, "
                           "likely_out, or all.")
@@ -87,3 +134,14 @@ def build_mcp(svc: PantryService) -> MCPServer:
         return f"{rows[0]['name']}: {kind.replace('_', ' ')}"
 
     return mcp
+
+
+def build_mcp_app(svc: PantryService):
+    """ASGI app for the add-on's MCP port. Paths are the public ones minus the
+    gateway prefix (see custom_components/pantry_agent_gateway)."""
+    provider = build_provider(svc)
+    app = build_mcp(svc, provider).streamable_http_app(
+        streamable_http_path="/mcp", stateless_http=True, host="0.0.0.0",
+        # Requests arrive through HA's gateway with the public Host header.
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
+    return app, provider

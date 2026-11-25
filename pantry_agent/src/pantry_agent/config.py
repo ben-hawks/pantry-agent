@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 Store = Literal["walmart", "costco", "aldi"]
 MealType = Literal["Breakfast", "Lunch", "Dinner", "Snack"]
@@ -35,15 +35,32 @@ class GrocyOptions(BaseModel):
     api_key: str = ""
 
 
+class Person(BaseModel):
+    name: str
+    ha_user: str = ""  # HA user id or display name; empty = match `name` to the HA display name
+
+
 class McpOptions(BaseModel):
     """Remote MCP connector so each person's Claude (including Claude Duet) can
-    read meal ideas and vote. Off by default: it must be reachable from the
-    internet for claude.ai, so put it behind your own HTTPS tunnel/proxy."""
+    read meal ideas and vote. Sign-in is OAuth with Home Assistant as the login;
+    the public URL is served by the pantry_agent_gateway HA integration."""
     enabled: bool = False
     port: int = 8100
-    path_token: str = ""  # secret URL segment: https://host/<token>/mcp
-    household: list[str] = Field(default_factory=lambda: ["Ben", "Meg"])
+    public_url: str = ""  # e.g. https://ha.example.com/api/pantry_agent
+    ha_public_url: str = ""  # e.g. https://ha.example.com (where your browser logs in)
+    ha_internal_url: str = "http://homeassistant:8123"
+    household: list[Person] = Field(default_factory=lambda: [Person(name="Ben"), Person(name="Meg")])
     approval: Literal["any", "all"] = "all"  # who must say yes before it goes on Beacon
+    allowed_redirect_hosts: list[str] = Field(default_factory=lambda: ["claude.ai", "claude.com"])
+
+    @field_validator("household", mode="before")
+    @classmethod
+    def _names_ok(cls, v):
+        return [{"name": x} if isinstance(x, str) else x for x in v]
+
+    @property
+    def names(self) -> list[str]:
+        return [p.name for p in self.household]
 
 
 class Settings(BaseModel):

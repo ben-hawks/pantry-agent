@@ -18,20 +18,24 @@ def _result(r):
     return r.structured_content["result"]
 
 
-async def test_all_must_agree_via_mcp_tools(svc):
+async def test_all_must_agree(svc):
+    sid = await _setup(svc)
+    assert await svc.vote(sid, "ben", True) == "recorded; waiting on Meg"
+    assert not [p for p in svc.beacon_store["beacon_meal_plans"] if p["meal_type"] == "Dinner"]
+    assert await svc.vote(sid, "Meg", True) == "added to Beacon"
+    assert [p for p in svc.beacon_store["beacon_meal_plans"] if p["meal_type"] == "Dinner"]
+
+
+async def test_mcp_vote_requires_sign_in(svc):
+    """Without an OAuth token there is no person, so the tool refuses (the full
+    signed-in flow is covered in test_oauth.py)."""
     sid = await _setup(svc)
     mcp = build_mcp(svc)
-
     [idea] = _result(await mcp.call_tool("list_meal_ideas", {}))
     assert idea["id"] == sid and idea["waiting_on"] == ["Ben", "Meg"]
-
-    msg = _result(await mcp.call_tool("vote_on_meal_idea", {"suggestion_id": sid, "person": "ben", "approve": True}))
-    assert msg == "recorded; waiting on Meg"
-    assert not [p for p in svc.beacon_store["beacon_meal_plans"] if p["meal_type"] == "Dinner"]
-
-    msg = _result(await mcp.call_tool("vote_on_meal_idea", {"suggestion_id": sid, "person": "Meg", "approve": True}))
-    assert msg == "added to Beacon"
-    assert [p for p in svc.beacon_store["beacon_meal_plans"] if p["meal_type"] == "Dinner"]
+    msg = _result(await mcp.call_tool("vote_on_meal_idea", {"suggestion_id": sid, "approve": True}))
+    assert msg.startswith("not signed in")
+    assert svc.db.votes(sid) == {}
 
 
 async def test_any_decline_drops_it(svc):

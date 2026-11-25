@@ -44,22 +44,17 @@ async def daily(svc: PantryService, name: str, hhmm: str, fn) -> None:
 
 
 async def serve_mcp(svc: PantryService) -> None:
-    from mcp.server.transport_security import TransportSecuritySettings
-
-    from .mcp_server import build_mcp
+    from .mcp_server import build_mcp_app
 
     opts = svc.s.mcp
-    if len(opts.path_token) < 24:
-        log.error("mcp.path_token must be at least 24 random characters; MCP connector not started")
+    if not (opts.public_url.startswith("https://") and opts.ha_public_url.startswith("https://")):
+        log.error("mcp.public_url and mcp.ha_public_url must be https URLs; MCP connector not started")
         return
-    path = f"/{opts.path_token}/mcp"
-    # Reached through the household's own HTTPS tunnel/proxy, so the public
-    # Host header won't be localhost; the secret path is the access check.
-    app = build_mcp(svc).streamable_http_app(
-        streamable_http_path=path, stateless_http=True, host="0.0.0.0",
-        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
-    log.info("MCP connector listening on :%d/<token>/mcp", opts.port)
-    await uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=opts.port, log_level="warning")).serve()
+    app, provider = build_mcp_app(svc)
+    svc.oauth = provider  # lets the Pantry panel list/revoke connections
+    log.info("MCP connector on :%d, public at %s/mcp", opts.port, opts.public_url.rstrip("/"))
+    await uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=opts.port, log_level="warning",
+                                        proxy_headers=True, forwarded_allow_ips="*")).serve()
 
 
 async def main() -> None:

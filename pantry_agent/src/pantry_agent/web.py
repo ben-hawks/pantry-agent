@@ -9,7 +9,7 @@ import asyncio
 import html
 import logging
 import time
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, UploadFile
@@ -72,6 +72,20 @@ def create_app(svc: PantryService) -> FastAPI:
             <form method="post" action="products/{i.product_id}/adjust"><button name="kind" value="still_have">Still have</button></form>
             </td></tr>""" for i in items if i.is_food)
 
+        conns = svc.oauth.connections() if svc.oauth else []
+        connected = "".join(
+            f"""<tr><td>{e(c['person'])}</td><td>{e(c['client_name'])}</td>
+            <td class="muted">since {datetime.fromtimestamp(c['since']).strftime('%b %d')}</td><td>
+            <form method="post" action="connections/disconnect"><input type="hidden" name="client_id" value="{e(c['client_id'])}">
+            <input type="hidden" name="person" value="{e(c['person'])}"><button>Disconnect</button></form></td></tr>"""
+            for c in conns)
+        if not svc.oauth:
+            connected_html = '<p class="muted">Claude connector is off (mcp.enabled).</p>'
+        else:
+            connected_html = (f'<div class="card scroll"><table>{connected}</table></div>' if conns else
+                              f'<p class="muted">Nobody connected yet. In Claude, add a custom connector: '
+                              f'{e(svc.s.mcp.public_url.rstrip("/"))}/mcp</p>')
+
         recent = "".join(f"<li>{e(r['purchased_at'])} · {e(r['store'])} · {r['n']} items "
                          f"<span class='muted'>({e(r['source'])})</span></li>" for r in receipts)
 
@@ -93,6 +107,7 @@ def create_app(svc: PantryService) -> FastAPI:
         <div class="card scroll"><table><tr><th>Item</th><th>Status</th><th>Gone in</th><th>Kept · store · bought</th><th></th></tr>
         {rows or '<tr><td colspan=5 class="muted">No purchases yet.</td></tr>'}</table></div>
         <h2>How were these?</h2><div class="card scroll"><table>{rate or '<tr><td class="muted">Rate accepted meals here to teach it what you like.</td></tr>'}</table></div>
+        <h2>Connected Claude apps</h2>{connected_html}
         <h2>Recent receipts</h2><ul>{recent or '<li class="muted">None yet.</li>'}</ul>
         </main></body></html>"""
 
@@ -116,6 +131,12 @@ def create_app(svc: PantryService) -> FastAPI:
         if kind in ("used_up", "tossed", "still_have"):
             svc.db.add_adjustment(pid, kind)
             await svc.publish_sensors()
+        return back()
+
+    @app.post("/connections/disconnect")
+    async def disconnect(client_id: str = Form(...), person: str = Form(...)):
+        if svc.oauth:
+            svc.oauth.disconnect(client_id, person)
         return back()
 
     @app.post("/receipts")

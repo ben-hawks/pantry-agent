@@ -52,20 +52,60 @@ A Home Assistant add-on that does four things:
 
 ## Claude Duet: both of you deciding together
 
-Claude Duet has no inbound API, but it reads the connectors on your Claude account every few hours. Pantry Agent exposes an MCP connector. Add it to **both** Claude accounts and each Duet can:
+Claude Duet has no inbound API, but it reads the connectors on your Claude account every few hours. Pantry Agent exposes an MCP connector. Each of you adds it to your **own** Claude account and signs in with your **own Home Assistant login**, and then your Duet can:
 
-1. see meal ideas waiting on its person (`list_meal_ideas` shows who has and hasn't voted),
-2. message that person, and record the answer (`vote_on_meal_idea`),
+1. see meal ideas still waiting on you (`list_meal_ideas` shows who has voted),
+2. message you and record your answer (`vote_on_meal_idea`, which always counts for whoever is signed in),
 3. check the pantry, the restock list and the Beacon plan, or ask for new ideas.
 
-Pantry Agent holds the shared state. With `mcp.approval: all` (the default), a meal goes on Beacon once you both say yes, and is dropped if either of you declines. Use `any` for first-yes-wins.
+With `mcp.approval: all` (the default), a meal goes on Beacon once you both say yes, and is dropped if either of you declines. Use `any` for first-yes-wins.
 
-Setup:
-- Set `mcp.enabled: true`, `mcp.household: [Ben, Meg]`, and a long random `mcp.path_token` (`openssl rand -hex 24`).
-- Make port 8100 reachable over **HTTPS from the internet**. claude.ai connects from Anthropic's servers, not your LAN. Use a Cloudflare Tunnel or your existing reverse proxy, and do not forward the port directly.
-- In Claude: Settings → Connectors → Add custom connector → `https://<your-host>/<path_token>/mcp`. Do this on both accounts.
+### How it's reached: your existing HA address
 
-Security note: the secret path is the only access check in this version. Anyone with the URL can read your pantry and vote. Keep it private. Adding OAuth is on the to-do list.
+No Traefik or port-forwarding changes are needed. The **Pantry Agent Gateway** integration (in `custom_components/`) adds these routes to Home Assistant's own web server and forwards them to the add-on over the internal network:
+
+| Public URL | Purpose |
+|---|---|
+| `https://ha.archer.industries/api/pantry_agent/mcp` | the connector URL you give Claude |
+| `/api/pantry_agent/{authorize,token,register,revoke,ha/callback}` | OAuth sign-in |
+| `/.well-known/oauth-protected-resource/api/pantry_agent/mcp` and `/.well-known/oauth-authorization-server/api/pantry_agent` | OAuth discovery |
+
+These routes skip Home Assistant's own authentication on purpose. The add-on checks an OAuth token on every connector request. HA's own API, and HA's own OAuth metadata at `/.well-known/oauth-authorization-server`, are unaffected. The gateway strips HA cookies before forwarding, so HA session data never reaches the add-on.
+
+### Sign-in flow
+
+1. Claude discovers the add-on's OAuth endpoints and registers itself. Registration only accepts redirect URIs on `claude.ai` and `claude.com` (`mcp.allowed_redirect_hosts`), so nobody can register a look-alike client that phishes your login.
+2. Your browser is sent to Home Assistant's normal login page. HA will say that `https://ha.archer.industries/api/pantry_agent/` is requesting access; that's the add-on.
+3. The add-on uses HA's one-time code to ask who you are, then **revokes that HA token immediately**. It never stores an HA token, because one could control the whole house.
+4. Your HA user is matched to a household name. Only people listed in `mcp.household` can connect.
+5. Claude receives a pantry-only token. Access tokens last 1 hour; refresh tokens last 30 days and rotate on every use. Tokens are stored only as SHA-256 hashes.
+
+You can see and disconnect connected apps in the Pantry panel under **Connected Claude apps**.
+
+### Setup
+
+1. **Install the gateway into Home Assistant.** HACS can't install from a private repo, so copy `custom_components/pantry_agent_gateway/` into your HA `/config/custom_components/` (via the File editor, Samba, or SSH add-on). Then add this to `configuration.yaml`:
+   ```yaml
+   pantry_agent_gateway:
+     addon_url: http://5ed1058b-pantry-agent:8100
+   ```
+   The hostname is the add-on's internal hostname, shown on its Info page. Restart Home Assistant.
+2. **Configure the add-on's `mcp` options:**
+   ```yaml
+   mcp:
+     enabled: true
+     public_url: https://ha.archer.industries/api/pantry_agent
+     ha_public_url: https://ha.archer.industries
+     household:
+       - name: Ben
+         ha_user: ""      # empty: matched to your HA display name ("Ben Hawks" matches "Ben")
+       - name: Meg
+         ha_user: ""      # or put the HA user's display name or user id here
+     approval: all
+   ```
+   Restart the add-on.
+3. **Add the connector in Claude.** Go to Settings → Connectors → Add custom connector, use `https://ha.archer.industries/api/pantry_agent/mcp`, and sign in with your HA account. Meg does the same on her account with her HA login.
+4. Ask Claude "who am I signed in to Pantry Agent as?" It should answer with your household name (the `whoami` tool).
 
 The phone notifications ("Add to Beacon" / "Not this") still work too. They decide the meal directly and skip the voting.
 
@@ -81,13 +121,22 @@ pip install -e ".[dev]"
 pytest
 ```
 
+The gateway's Home Assistant tests need HA's test harness and run from the repo root:
+
+```bash
+pip install pytest-homeassistant-custom-component "mcp>=2.3,<3" websockets
+pytest tests_ha -o asyncio_mode=auto
+```
+
 To run locally against a real HA instance, use `PANTRY_OPTIONS=./options.json PANTRY_DATA_DIR=./data HA_URL=http://homeassistant.local:8123 HA_TOKEN=<long-lived token> python -m pantry_agent`. The panel is at http://localhost:8099.
 
 ## Status
 
 | Area | State |
 |---|---|
-| Inventory estimate, Beacon writes, voting, MCP tools, HTML→text | Unit and integration tests (20); MCP checked over real HTTP |
+| Inventory estimate, Beacon writes, voting, MCP tools, HTML→text | Unit and integration tests; MCP checked over real HTTP |
+| Connector OAuth (registration, HA sign-in, tokens, refresh rotation, revoke, two-person voting) | End-to-end over real HTTP, through the gateway, with a fake HA login |
+| Gateway integration and HA login hand-off | Loaded into a real Home Assistant 2026.2: routing, token pass-through, no clash with HA's own OAuth metadata, `auth/current_user` and token revocation |
 | ALDI email parsing | Checked against a real ALDI receipt email (handles Refund / Replaced sections) |
 | Claude extraction prompts | Not yet run against the live API |
 | Walmart email item lists | Unverified whether confirmation emails list every item; partial-email guard in place |

@@ -1,5 +1,5 @@
 name: Pantry Agent
-version: "0.1.1"
+version: "0.2.0"
 slug: pantry_agent
 description: >-
   Pulls grocery history from Walmart, Costco and Aldi (email, costco.com and
@@ -19,10 +19,6 @@ panel_icon: mdi:fridge-outline
 panel_title: Pantry
 map:
   - share:rw
-ports:
-  8100/tcp: null
-ports_description:
-  8100/tcp: MCP connector for Claude / Claude Duet (only when mcp.enabled)
 options:
   anthropic_api_key: ""
   model: claude-opus-5-5
@@ -54,11 +50,18 @@ options:
   mcp:
     enabled: false
     port: 8100
-    path_token: ""
+    public_url: https://ha.archer.industries/api/pantry_agent
+    ha_public_url: https://ha.archer.industries
+    ha_internal_url: http://homeassistant:8123
     household:
-      - Ben
-      - Meg
+      - name: Ben
+        ha_user: ""
+      - name: Meg
+        ha_user: ""
     approval: all
+    allowed_redirect_hosts:
+      - claude.ai
+      - claude.com
 schema:
   anthropic_api_key: password
   model: str
@@ -95,7 +98,12 @@ schema:
   mcp:
     enabled: bool
     port: port
-    path_token: password
+    public_url: url
+    ha_public_url: url
+    ha_internal_url: url
     household:
-      - str
+      - name: str
+        ha_user: "str?"
     approval: list(any|all)
+    allowed_redirect_hosts:
+      - str
