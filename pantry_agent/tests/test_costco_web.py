@@ -1,9 +1,12 @@
-"""The costco.com scraper in real Chromium against a local fake costco.com.
+"""The costco.com scraper in real Chromium against a local fake costco.com that
+mirrors a recorded real session:
 
-The fake site keeps its API token under a storage key the scraper does not
-know and rejects API calls without it ("Invalid credentials"), like the real
-site did. The scraper must sign in, capture the Orders page's own API headers
-and query, and replay the receipts query for a longer date range.
+* site and API on different origins (www.costco.com / ecom-api.costco.com) with CORS;
+* sign-in stores an id token the page itself adds as `costco-x-authorization`;
+* a Kasada-like fetch hook adds a one-time `x-kpsdk-cd` to every API call, and
+  the API rejects missing or reused ones (so stale headers can't be replayed);
+* the receipts list has item numbers only; details come per barcode;
+* list requests over ~3 months are refused.
 """
 
 import json
@@ -16,52 +19,68 @@ from pathlib import Path
 import pytest
 from aiohttp import web
 
-from pantry_agent.sources.costco_web import CostcoLoginFailed, fetch_warehouse_receipts
+from pantry_agent.sources.costco_web import (CostcoLoginFailed, date_windows, fetch_warehouse_receipts,
+                                             site_date)
 
 CHROMIUM = os.environ.get("PW_CHROMIUM", "/opt/pw-browsers/chromium")
 pytestmark = pytest.mark.skipif(not Path(CHROMIUM).exists(), reason="no Chromium available")
 
-TOKEN = "tok-" + "x" * 20
+TOKEN = "eyJ" + "x" * 60
 TODAY = date.today()
-RECEIPTS = [
-    {"warehouseName": "Aurora", "receiptType": "In-Warehouse", "transactionBarcode": "21134300100000001",
-     "transactionDateTime": (TODAY - timedelta(days=5)).isoformat() + "T14:02:00", "total": 187.42,
-     "itemArray": [
-         {"itemDescription01": "KS ORG EGGS", "itemDescription02": "24CT", "unit": 1, "amount": 7.99,
-          "itemUnitPriceAmount": 7.99},
-         {"itemDescription01": "/1234567", "itemDescription02": None, "unit": -1, "amount": -3.00},  # coupon
-         {"itemDescription01": "ROTISSERIE", "itemDescription02": None, "unit": 2, "amount": 9.98,
-          "itemUnitPriceAmount": 4.99}]},
-    {"warehouseName": "Aurora", "receiptType": "In-Warehouse", "transactionBarcode": "21134300100000002",
-     "transactionDateTime": (TODAY - timedelta(days=100)).isoformat() + "T10:00:00", "total": 23.98,
-     "itemArray": [{"itemDescription01": "KS BUTTER", "unit": 1, "amount": 11.99}]},
-    {"warehouseName": "Aurora Gas", "receiptType": "Gas Station", "transactionBarcode": "g1",
-     "transactionDateTime": (TODAY - timedelta(days=3)).isoformat() + "T08:00:00", "total": 45.0,
-     "itemArray": [{"itemDescription01": "UNLEADED", "unit": 12, "amount": 45.0}]},
+
+
+def _day(n):
+    return (TODAY - timedelta(days=n)).isoformat()
+
+
+DETAILS = {
+    "21134300100000001": {
+        "warehouseName": "AURORA", "receiptType": "In-Warehouse", "documentType": "WarehouseReceiptDetail",
+        "transactionType": "Sales", "transactionBarcode": "21134300100000001", "transactionDate": _day(5),
+        "transactionDateTime": _day(5) + "T14:02:00", "total": 21.96,
+        "itemArray": [
+            {"itemNumber": "1234567", "itemDescription01": "KS ORG EGGS", "itemDescription02": "24CT",
+             "unit": 1, "amount": 7.99, "itemUnitPriceAmount": 7.99},
+            {"itemNumber": "1234567", "itemDescription01": "/1234567", "itemDescription02": None,
+             "unit": -1, "amount": -2.00, "itemUnitPriceAmount": 0},
+            {"itemNumber": "7654321", "itemDescription01": "ROTISSERIE", "itemDescription02": None,
+             "unit": 3, "amount": 14.97, "itemUnitPriceAmount": 4.99}]},
+    "21134300100000002": {
+        "warehouseName": "AURORA", "receiptType": "In-Warehouse", "transactionType": "Sales",
+        "transactionBarcode": "21134300100000002", "transactionDate": _day(140),
+        "transactionDateTime": _day(140) + "T10:00:00", "total": 11.99,
+        "itemArray": [{"itemNumber": "1111111", "itemDescription01": "KS BUTTER", "unit": 1, "amount": 11.99}]},
+}
+LISTED = [
+    {**{k: v for k, v in d.items() if k not in ("itemArray", "transactionDate")},
+     "itemArray": [{"itemNumber": i["itemNumber"]} for i in d["itemArray"]]} for d in DETAILS.values()
+] + [
+    {"receiptType": "Gas Station", "transactionType": "Sales", "transactionBarcode": "gas1",
+     "transactionDateTime": _day(3) + "T08:00:00", "total": 45.0, "itemArray": [{"itemNumber": "300"}]},
+    {"receiptType": "In-Warehouse", "transactionType": "Refund", "transactionBarcode": "ret1",
+     "transactionDateTime": _day(4) + "T08:00:00", "total": -7.99, "itemArray": [{"itemNumber": "1234567"}]},
 ]
 
 LOGON = """<!doctype html><title>Sign In</title><form method="post" action="/signin">
 {error}<input id="signInName" name="u"><input id="password" name="p" type="password">
 <button id="next" type="submit">Sign In</button></form>"""
 
-ORDERS = """<!doctype html><title>Orders</title><div>Orders &amp; Purchases</div>
-<div><span id="online">Online</span> <span id="wh">Warehouse</span></div><pre id="out"></pre>
-<script>
-sessionStorage.setItem('ecomAuth.v3', '%s');
-const api = (query, variables) => fetch('/ebusiness/order/v1/orders/graphql', {
-  method: 'POST',
-  headers: {'Content-Type': 'application/json',
-            'costco-x-authorization': 'Bearer ' + sessionStorage.getItem('ecomAuth.v3'),
-            'client-identifier': 'fake-client'},
-  body: JSON.stringify({query, variables})}).then(r => r.text()).then(t => out.textContent = t);
-api('query getOnlineOrders($pageNumber: Int) { getOnlineOrders(pageNumber: $pageNumber) { orderNumber } }', {pageNumber: 1});
-document.getElementById('wh').onclick = () => {
-  const end = new Date(), start = new Date(Date.now() - 30*864e5);
-  const f = d => `${d.getMonth()+1}`.padStart(2,'0') + '/' + `${d.getDate()}`.padStart(2,'0') + '/' + d.getFullYear();
-  api('query receiptsWithCounts($startDate: String!, $endDate: String!, $documentType: String!, $documentSubType: String!) { receiptsWithCounts(startDate: $startDate, endDate: $endDate, documentType: $documentType, documentSubType: $documentSubType) { inWarehouse receipts { warehouseName receiptType transactionDateTime transactionBarcode total itemArray { itemDescription01 itemDescription02 unit amount itemUnitPriceAmount } } } }',
-      {startDate: f(start), endDate: f(end), documentType: 'all', documentSubType: 'all'});
+# The signed-in site: a Kasada-like hook on fetch, and a membership-status call on load.
+HOME = """<!doctype html><title>Costco</title><div>Welcome back</div><script>
+localStorage.setItem('ab12-b2c_1a_sso_wcs_signup_signin_221.e0714dd4-signin.costco.com-idtoken-xyz', '%(token)s');
+const realFetch = window.fetch;
+window.fetch = (url, opts = {}) => {
+  if (String(url).startsWith('%(api)s')) {
+    opts.headers = Object.assign({}, opts.headers, {'x-kpsdk-cd': crypto.randomUUID(), 'x-kpsdk-ct': 'ct'});
+  }
+  return realFetch(url, opts);
 };
-</script>""" % TOKEN
+const idToken = Object.entries(localStorage).find(([k]) => k.includes('-idtoken-'))[1];
+fetch('%(api)s/ebusiness/customer/v1/loyalty/membershipprofile/status', {credentials: 'include',
+  headers: {'costco-x-authorization': 'Bearer ' + idToken, 'client-identifier': 'cid-123',
+            'costco-x-wcs-clientId': 'wcs-456', 'costco.service': 'restCustomer', 'costco.env': 'undefined',
+            'content-type': 'application/json-patch+json'}});
+</script>"""
 
 
 def _free_port():
@@ -70,13 +89,79 @@ def _free_port():
         return s.getsockname()[1]
 
 
+async def _serve(app):
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = _free_port()
+    await web.TCPSite(runner, "127.0.0.1", port).start()
+    return runner, f"http://127.0.0.1:{port}"
+
+
 @pytest.fixture
 async def fake_costco():
-    calls = []
+    calls = {"list": [], "detail": [], "rejected": []}
+    used_cd = set()
+    site_runner, site = None, None
 
+    # ---- API origin (ecom-api.costco.com) ----
+    def cors(resp, request):
+        resp.headers["Access-Control-Allow-Origin"] = request.headers.get("Origin", "*")
+        resp.headers["Access-Control-Allow-Credentials"] = "true"
+        # Costco's exact preflight allow-list (from the recorded session).
+        resp.headers["Access-Control-Allow-Headers"] = (
+            "client-identifier,content-type,costco-tracking-id,costco-x-authorization,costco-x-wcs-clientid,"
+            "costco.env,costco.service,x-kpsdk-cd,x-kpsdk-ct,x-kpsdk-h,x-kpsdk-v")
+        resp.headers["Access-Control-Allow-Methods"] = "GET,POST,OPTIONS"
+        return resp
+
+    def check(request):
+        cd = request.headers.get("x-kpsdk-cd")
+        if not cd or cd in used_cd:
+            calls["rejected"].append("kasada")
+            return web.json_response({"reload": True}, status=429)
+        used_cd.add(cd)
+        if request.headers.get("costco-x-authorization") != f"Bearer {TOKEN}" or \
+                request.headers.get("client-identifier") != "cid-123":
+            calls["rejected"].append("auth")
+            return web.json_response({"context": {"statusMessage": {"errorCode": "401", "description": {
+                "value": "Invalid credentials"}}}}, status=401)
+        return None
+
+    @web.middleware
+    async def cors_mw(request, handler):
+        if request.method == "OPTIONS":
+            return cors(web.Response(), request)
+        return cors(await handler(request), request)
+
+    async def status(request):
+        return check(request) or web.json_response({"verifiedMembership": True})
+
+    async def graphql(request):
+        if (bad := check(request)) is not None:
+            return bad
+        body = json.loads(await request.text())
+        v = body["variables"]
+        if "barcode" in v:
+            calls["detail"].append(v["barcode"])
+            d = DETAILS.get(v["barcode"])
+            return web.json_response({"data": {"receiptsWithCounts": {"receipts": [d] if d else []}}})
+        start = datetime.strptime(v["startDate"], "%m/%d/%Y").date()
+        end = datetime.strptime(v["endDate"], "%m/%d/%Y").date()
+        calls["list"].append((v["startDate"], v["endDate"]))
+        if (end - start).days > 92:
+            return web.json_response({"errors": [{"message": "date range too large"}]})
+        hits = [r for r in LISTED if start <= date.fromisoformat(r["transactionDateTime"][:10]) <= end]
+        return web.json_response({"data": {"receiptsWithCounts": {"inWarehouse": len(hits), "receipts": hits}}})
+
+    api_app = web.Application(middlewares=[cors_mw])
+    api_app.router.add_get("/ebusiness/customer/v1/loyalty/membershipprofile/status", status)
+    api_app.router.add_post("/ebusiness/order/v1/orders/graphql", graphql)
+    api_runner, api = await _serve(api_app)
+
+    # ---- site origin (www.costco.com) ----
     async def logon(request):
         if request.cookies.get("session") == "ok":
-            raise web.HTTPFound("/myaccount")
+            raise web.HTTPFound("/")
         err = '<div class="error">Your email address or password is incorrect.</div>' if "error" in request.query else ""
         return web.Response(text=LOGON.format(error=err), content_type="text/html")
 
@@ -84,74 +169,66 @@ async def fake_costco():
         form = await request.post()
         if (form.get("u"), form.get("p")) != ("ben@example.com", "right-password"):
             raise web.HTTPFound("/LogonForm?error=1")
-        resp = web.HTTPFound("/myaccount")
-        resp.set_cookie("session", "ok", max_age=3600)  # persistent, like "keep me signed in"
+        resp = web.HTTPFound("/")
+        resp.set_cookie("session", "ok", max_age=3600)
         raise resp
 
-    async def myaccount(request):
-        return web.Response(text="<title>My Account</title>Welcome", content_type="text/html")
-
-    async def orders(request):
+    async def home(request):
         if request.cookies.get("session") != "ok":
             raise web.HTTPFound("/LogonForm")
-        return web.Response(text=ORDERS, content_type="text/html")
+        return web.Response(text=HOME % {"token": TOKEN, "api": api}, content_type="text/html")
 
-    async def graphql(request):
-        body = await request.json()
-        calls.append(body)
-        if request.headers.get("costco-x-authorization") != f"Bearer {TOKEN}":
-            return web.json_response({"context": {"statusMessage": {"errorCode": "401", "description": {
-                "value": "Invalid credentials"}}}}, status=401)
-        if "receiptsWithCounts" not in body["query"]:
-            return web.json_response({"data": {"getOnlineOrders": []}})
-        v = body["variables"]
-        start = datetime.strptime(v["startDate"], "%m/%d/%Y").date()
-        end = datetime.strptime(v["endDate"], "%m/%d/%Y").date()
-        hits = [r for r in RECEIPTS if start <= date.fromisoformat(r["transactionDateTime"][:10]) <= end]
-        return web.json_response({"data": {"receiptsWithCounts": {"inWarehouse": len(hits), "receipts": hits}}})
+    site_app = web.Application()
+    site_app.router.add_get("/LogonForm", logon)
+    site_app.router.add_post("/signin", signin)
+    site_app.router.add_get("/", home)
+    site_app.router.add_get("/OrderStatusCmd", home)
+    site_runner, site = await _serve(site_app)
 
-    app = web.Application()
-    app.router.add_get("/LogonForm", logon)
-    app.router.add_post("/signin", signin)
-    app.router.add_get("/myaccount", myaccount)
-    app.router.add_get("/OrderStatusCmd", orders)
-    app.router.add_post("/ebusiness/order/v1/orders/graphql", graphql)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    port = _free_port()
-    await web.TCPSite(runner, "127.0.0.1", port).start()
-    yield f"http://127.0.0.1:{port}", calls
-    await runner.cleanup()
+    yield site, api, calls
+    await site_runner.cleanup()
+    await api_runner.cleanup()
 
 
-def _opts(site):
-    return dict(site=site, api_pattern=re.compile(re.escape(site) + r"/.*graphql"), executable_path=CHROMIUM)
+def _opts(site, api):
+    return dict(site=site, api_pattern=re.compile(re.escape(api) + "/"), executable_path=CHROMIUM,
+                graphql_url=api + "/ebusiness/order/v1/orders/graphql", pause=0)
 
 
-async def test_signs_in_and_replays_page_query_for_full_range(fake_costco, tmp_path):
-    site, calls = fake_costco
+def test_dates_and_windows():
+    assert site_date(date(2026, 9, 1)) == "9/01/2026"
+    w = date_windows(date(2026, 1, 1), date(2026, 6, 29))
+    assert w[0] == (date(2026, 1, 1), date(2026, 3, 31)) and w[-1][1] == date(2026, 6, 29)
+    assert all((b - a).days < 90 for a, b in w)
+
+
+async def test_full_flow_like_the_real_site(fake_costco, tmp_path):
+    site, api, calls = fake_costco
     receipts = await fetch_warehouse_receipts("ben@example.com", "right-password", tmp_path / "costco-profile",
-                                              180, **_opts(site))
+                                              180, **_opts(site, api))
+    assert calls["rejected"] == []  # never replayed a used Kasada token or sent bad auth
+    assert len(calls["list"]) == 3  # 180 days in <=90-day windows
     by_id = {r.order_id: r for r in receipts}
-    # The page only asked for 30 days; the replay used 180, so the 100-day-old trip is included.
-    assert set(by_id) == {"21134300100000001", "21134300100000002"}  # gas receipt skipped
-    recent = by_id["21134300100000001"]
-    assert [ln.raw_name for ln in recent.lines] == ["KS ORG EGGS 24CT", "ROTISSERIE"]  # coupon line dropped
-    assert recent.lines[1].quantity == 2 and recent.purchased_at == (TODAY - timedelta(days=5)).isoformat()
-    replay = calls[-1]
-    assert "inWarehouse" in replay["query"]  # Costco's own query was reused, not ours
-    assert replay["variables"]["startDate"] == (TODAY - timedelta(days=180)).strftime("%m/%d/%Y")
+    assert set(by_id) == {"21134300100000001", "21134300100000002"}  # 140-day-old trip found; gas + refund skipped
+    assert sorted(calls["detail"]) == sorted(by_id)  # details fetched only for grocery trips
+    eggs, chicken = by_id["21134300100000001"].lines
+    assert (eggs.raw_name, eggs.total_price) == ("KS ORG EGGS 24CT", 7.99)  # savings line dropped
+    assert (chicken.raw_name, chicken.quantity) == ("ROTISSERIE", 3)
+    assert by_id["21134300100000001"].purchased_at == _day(5)
 
-    # Second run reuses the persistent browser profile (already signed in).
-    again = await fetch_warehouse_receipts("ben@example.com", "IGNORED", tmp_path / "costco-profile",
-                                           180, **_opts(site))
-    assert {r.order_id for r in again} == set(by_id)
+    # Next run: saved sign-in, and receipts we already have aren't fetched again.
+    calls["detail"].clear()
+    again = await fetch_warehouse_receipts("ben@example.com", "IGNORED", tmp_path / "costco-profile", 180,
+                                           already_have=lambda b: b == "21134300100000002", **_opts(site, api))
+    assert [r.order_id for r in again] == ["21134300100000001"]
+    assert calls["detail"] == ["21134300100000001"] and calls["rejected"] == []
 
 
 async def test_wrong_password_reports_site_message_and_writes_diagnostics(fake_costco, tmp_path):
-    site, _ = fake_costco
+    site, api, _ = fake_costco
     with pytest.raises(CostcoLoginFailed, match="password is incorrect"):
-        await fetch_warehouse_receipts("ben@example.com", "wrong", tmp_path / "costco-profile", 180, **_opts(site))
+        await fetch_warehouse_receipts("ben@example.com", "wrong", tmp_path / "costco-profile", 180,
+                                       **_opts(site, api))
     info = json.loads((tmp_path / "costco-debug/latest.json").read_text())
     assert info["error"].startswith("CostcoLoginFailed") and "/LogonForm" in info["url"]
     assert (tmp_path / "costco-debug/latest.png").exists()

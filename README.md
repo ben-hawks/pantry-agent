@@ -48,7 +48,7 @@ A Home Assistant add-on that does four things:
 4. **Beacon:** `beacon_url` defaults to `http://bc015843-beacon:3000`, the internal hostname of your Beacon add-on. Settings → Add-ons → Beacon shows the hostname if it differs.
 5. **Notifications:** `notify_services` lists the `notify.*` services for your phones.
 6. **Costco (optional):** set `costco.enabled` and credentials. The first sign-in may ask for a verification code; you'll get a notification if it does.
-   The scraper signs in, lets costco.com's own Orders page call its API, and replays that request for the full `lookback_days`, so it doesn't depend on where Costco stores its login token. If it fails, it writes `/data/costco-debug/latest.json` and `latest.png` inside the add-on: the page URL, which API calls were seen, and the *names* of the browser-storage keys. No passwords or token values are saved. The add-on log points to them.
+   The scraper signs in, takes the login headers from the site's own first API call, and then uses the same order API as the Orders page: it lists receipts in roughly 3-month windows, then fetches each new in-warehouse trip's lines by barcode (the "View receipt" call). Requests run inside the page, so Costco's Kasada bot protection adds its own one-time tokens, and receipts already imported aren't fetched again. If it fails, it writes `/data/costco-debug/latest.json` and `latest.png` inside the add-on: the page URL, which API calls were seen, and the *names* of the browser-storage keys. No passwords or token values are saved. The add-on log points to them.
 7. **Grocy (optional):** not needed, because Beacon has its own meal planner. If you install Grocy later, enable `grocy` to mirror stock into it, and see the grocy-mcp section below.
 
 ## Claude Duet: both of you deciding together
@@ -98,10 +98,8 @@ You can see and disconnect connected apps in the Pantry panel under **Connected 
      public_url: https://ha.archer.industries/api/pantry_agent
      ha_public_url: https://ha.archer.industries
      household:
-       - name: Ben
-         ha_user: ""      # empty: matched to your HA display name ("Ben Hawks" matches "Ben")
-       - name: Meg
-         ha_user: ""      # or put the HA user's display name or user id here
+       - Ben              # matched to your HA display name ("Ben Hawks" matches "Ben")
+       - Meg              # or "Meg:<HA display name or user id>" if it differs
      approval: all
    ```
    Restart the add-on.
@@ -141,5 +139,5 @@ To run locally against a real HA instance, use `PANTRY_OPTIONS=./options.json PA
 | ALDI email parsing | Checked against a real ALDI receipt email (handles Refund / Replaced sections) |
 | Claude extraction prompts | Not yet run against the live API |
 | Walmart email item lists | Unverified whether confirmation emails list every item; partial-email guard in place |
-| costco.com scraper | Tested in Chromium against a fake costco.com (sign-in, wrong password, header capture, date-range replay, saved sign-in); not yet confirmed on the live site |
+| costco.com scraper | Built from a recorded real session; tested in Chromium against a fake costco.com that mirrors it (B2C sign-in, separate API origin with Costco's CORS allow-list, Kasada-style one-time tokens, list-then-detail receipts, 3-month windows); not yet confirmed on the live site |
 | Add-on image build on aarch64 | Not yet built |

@@ -142,3 +142,12 @@ async def test_one_bad_email_account_does_not_stop_the_others(svc, monkeypatch):
     assert await svc.ingest_email() == 0
     assert asked == ["bad", "good"]
     assert svc.db.get_state("email_since:good") and not svc.db.get_state("email_since:bad")
+
+
+def test_household_option_formats():
+    from pantry_agent.config import McpOptions
+
+    # 0.1.x-style plain names keep working; "name:HA user" names the HA account.
+    o = McpOptions(household=["Ben", "Meg: Megan Smith"])
+    assert [(p.name, p.ha_user) for p in o.household] == [("Ben", ""), ("Meg", "Megan Smith")]
+    assert o.names == ["Ben", "Meg"]

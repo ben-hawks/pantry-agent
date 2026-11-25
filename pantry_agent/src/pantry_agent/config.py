@@ -52,11 +52,21 @@ class McpOptions(BaseModel):
     household: list[Person] = Field(default_factory=lambda: [Person(name="Ben"), Person(name="Meg")])
     approval: Literal["any", "all"] = "all"  # who must say yes before it goes on Beacon
     allowed_redirect_hosts: list[str] = Field(default_factory=lambda: ["claude.ai", "claude.com"])
+    path_token: str = ""  # removed in 0.2.0; ignored
 
     @field_validator("household", mode="before")
     @classmethod
-    def _names_ok(cls, v):
-        return [{"name": x} if isinstance(x, str) else x for x in v]
+    def _parse_people(cls, v):
+        """Add-on option format: "Ben", or "Meg:Megan Smith" to name the HA user
+        (display name or user id) when it differs from the household name."""
+        out = []
+        for x in v:
+            if isinstance(x, str):
+                name, _, ha_user = x.partition(":")
+                out.append({"name": name.strip(), "ha_user": ha_user.strip()})
+            else:
+                out.append(x)
+        return out
 
     @property
     def names(self) -> list[str]:

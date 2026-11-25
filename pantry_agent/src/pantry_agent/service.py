@@ -119,8 +119,9 @@ class PantryService:
         from .sources.costco_web import (CostcoLoginFailed, CostcoNeedsVerification, CostcoScrapeFailed,
                                          fetch_warehouse_receipts)
         try:
-            receipts = await fetch_warehouse_receipts(self.s.costco.username, self.s.costco.password,
-                                                      self.s.data_dir / "costco-profile", self.s.costco.lookback_days)
+            receipts = await fetch_warehouse_receipts(
+                self.s.costco.username, self.s.costco.password, self.s.data_dir / "costco-profile",
+                self.s.costco.lookback_days, already_have=lambda barcode: self.db.has_receipt("costco", barcode))
         except CostcoNeedsVerification:
             await self._notify_all("Costco sign-in needs you",
                                    "costco.com asked for a verification code, so receipts weren't imported.")
