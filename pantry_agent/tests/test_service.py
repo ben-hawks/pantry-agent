@@ -1,0 +1,113 @@
+import json
+from datetime import date, timedelta
+
+import httpx
+import pytest
+
+from pantry_agent.config import Settings
+from pantry_agent.models import (ExtractedReceipt, MealIdea, MealPlan, NormalizedBatch, NormalizedProduct,
+                                 ReceiptLine)
+from pantry_agent.service import PantryService
+
+TOMORROW = (date.today() + timedelta(days=1)).isoformat()
+
+
+class FakeClaude:
+    def __init__(self):
+        self.normalize_calls = 0
+        self.meal_prompt = None
+
+    def normalize(self, store, raw_names, known):
+        self.normalize_calls += 1
+        table = {
+            "Friendly Farms 2% Milk": ("2% milk", "dairy_eggs", "fridge", 10),
+            "Baby Bella Mushrooms": ("baby bella mushrooms", "produce", "fridge", 5),
+            "Paper Towels 6pk": ("paper towels", "household", "pantry", 30),
+        }
+        return NormalizedBatch(products=[
+            NormalizedProduct(raw_name=n, canonical_name=table[n][0], category=table[n][1],
+                              is_food=table[n][1] != "household", storage=table[n][2],
+                              shelf_life_days=table[n][3], opened_shelf_life_days=None, servings_per_unit=None)
+            for n in raw_names])
+
+    def suggest_meals(self, *, pantry, preferences, recent_meals, slots, household_notes):
+        self.meal_prompt = pantry
+        d, mt = slots[0].split(" ")
+        return MealPlan(ideas=[MealIdea(name="Mushroom stroganoff", meal_type=mt, date=d, description="Uses mushrooms.",
+                                        ingredients=["8 oz mushrooms", "egg noodles"], uses_pantry_items=["baby bella mushrooms"],
+                                        missing_items=["egg noodles"], prep_minutes=30)])
+
+
+def receipt(lines, order="A1"):
+    return ExtractedReceipt(is_purchase=True, store="aldi", order_id=order, purchased_at=date.today().isoformat(),
+                            lines=[ReceiptLine(raw_name=n, quantity=1, unit_price=1.0, total_price=1.0, weight_lb=None)
+                                   for n in lines], total=3.0, note="")
+
+
+@pytest.fixture
+def svc(tmp_path):
+    s = Settings(data_dir=tmp_path, notify_services=["mobile_app_test"], meal_types=["Dinner"], plan_days_ahead=2,
+                 suggestions_per_run=1, anthropic_api_key="test")
+    svc = PantryService(s)
+    svc.claude = FakeClaude()
+
+    beacon_store = {"beacon_meal_plans": [{"date": TOMORROW, "meal_type": "Lunch", "name": "Leftovers"}],
+                    "beacon_recipes": None}
+    ha_calls = []
+
+    def beacon_handler(req: httpx.Request):
+        key = req.url.path.rsplit("/", 1)[-1]
+        if req.method == "PUT":
+            beacon_store[key] = json.loads(req.content)
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(200, content=json.dumps(beacon_store.get(key)))  # Beacon sends `null` for missing keys
+
+    def ha_handler(req: httpx.Request):
+        ha_calls.append((req.url.path, json.loads(req.content)))
+        return httpx.Response(200, json=[])
+
+    svc.beacon._http = httpx.AsyncClient(base_url="http://beacon", transport=httpx.MockTransport(beacon_handler))
+    svc.ha._http = httpx.AsyncClient(base_url="http://ha/api", transport=httpx.MockTransport(ha_handler))
+    svc.beacon_store, svc.ha_calls = beacon_store, ha_calls
+    return svc
+
+
+async def test_receipt_to_beacon_meal(svc):
+    n = await svc.store_receipt("scan", receipt(["Friendly Farms 2% Milk", "Baby Bella Mushrooms", "Paper Towels 6pk"]), "x")
+    assert n == 3
+    # Aliases are cached: the same raw names don't hit the model again.
+    await svc.store_receipt("scan", receipt(["Friendly Farms 2% Milk"], order="A2"), "y")
+    assert svc.claude.normalize_calls == 1
+
+    pantry = {i.name: i for i in svc.pantry()}
+    assert pantry["baby bella mushrooms"].status == "fresh"
+    assert pantry["2% milk"].purchase_count == 1  # two receipts, same day -> one trip
+
+    [sid] = await svc.suggest_meals()
+    assert "paper towels" not in svc.claude.meal_prompt  # non-food stays out of meal planning
+    notify = [c for c in svc.ha_calls if c[0] == "/api/services/notify/mobile_app_test"]
+    assert notify and notify[0][1]["data"]["actions"][0]["action"] == f"PANTRY_ACCEPT_{sid}"
+
+    await svc.handle_action(f"PANTRY_ACCEPT_{sid}")
+    plan = svc.beacon_store["beacon_meal_plans"]
+    assert {"date": TOMORROW, "meal_type": "Lunch", "name": "Leftovers"} in plan  # untouched
+    [dinner] = [p for p in plan if p["meal_type"] == "Dinner"]
+    assert dinner["name"] == "Mushroom stroganoff" and dinner["recipe_id"] == "br_mushroom_stroganoff"
+    assert svc.beacon_store["beacon_recipes"]["recipes"][0]["ingredients"] == ["8 oz mushrooms", "egg noodles"]
+    assert svc.db.get_suggestion(sid)[0]["status"] == "accepted"
+
+    # Second accept is a no-op.
+    assert await svc.decide(sid, True) == "already accepted"
+
+
+async def test_partial_followup_email_does_not_clobber_full_receipt(svc):
+    await svc.store_receipt("email:a", receipt(["Friendly Farms 2% Milk", "Baby Bella Mushrooms", "Paper Towels 6pk"]), "x")
+    assert await svc.store_receipt("email:a", receipt(["Friendly Farms 2% Milk"]), "x") is None
+    rows = svc.db.query("SELECT COUNT(*) AS n FROM purchase_items")
+    assert rows[0]["n"] == 3
+
+
+async def test_filled_slots_are_skipped(svc):
+    svc.s.meal_types = ["Lunch"]
+    svc.s.plan_days_ahead = 1
+    assert await svc.suggest_meals() == []

@@ -1,0 +1,254 @@
+"""SQLite store: purchase history, the product catalog, and meal feedback.
+
+This is the source of truth for history and learning. Grocy (optional) and
+Beacon receive copies.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+from .models import ExtractedReceipt, MealIdea, NormalizedProduct
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS receipts (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,            -- email:<account> | costco_web | scan
+    store TEXT NOT NULL,
+    external_id TEXT NOT NULL,       -- order id, or a hash for scans without one
+    purchased_at TEXT NOT NULL,      -- YYYY-MM-DD
+    total REAL,
+    note TEXT,
+    ingested_at TEXT NOT NULL,
+    UNIQUE (store, external_id)
+);
+CREATE TABLE IF NOT EXISTS products (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    category TEXT NOT NULL,
+    is_food INTEGER NOT NULL,
+    storage TEXT NOT NULL,
+    shelf_life_days INTEGER NOT NULL,
+    opened_shelf_life_days INTEGER,
+    servings_per_unit REAL,
+    grocy_product_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS product_aliases (
+    store TEXT NOT NULL,
+    raw_name TEXT NOT NULL,
+    product_id INTEGER NOT NULL REFERENCES products(id),
+    PRIMARY KEY (store, raw_name)
+);
+CREATE TABLE IF NOT EXISTS purchase_items (
+    id INTEGER PRIMARY KEY,
+    receipt_id INTEGER NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+    raw_name TEXT NOT NULL,
+    product_id INTEGER REFERENCES products(id),
+    quantity REAL NOT NULL,
+    unit_price REAL,
+    total_price REAL
+);
+-- Household corrections: "we used it up", "tossed it", "still have it".
+CREATE TABLE IF NOT EXISTS adjustments (
+    id INTEGER PRIMARY KEY,
+    product_id INTEGER NOT NULL REFERENCES products(id),
+    at TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('used_up', 'tossed', 'still_have')),
+    note TEXT
+);
+CREATE TABLE IF NOT EXISTS meal_suggestions (
+    id INTEGER PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    date TEXT NOT NULL,
+    meal_type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    payload TEXT NOT NULL,           -- MealIdea JSON
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'rejected', 'expired')),
+    rating INTEGER,                  -- 1..5 after the meal, optional
+    beacon_entry_id TEXT,
+    decided_at TEXT
+);
+-- Per-person votes, so two people (e.g. via each one's Claude Duet) can agree on a meal.
+CREATE TABLE IF NOT EXISTS meal_votes (
+    suggestion_id INTEGER NOT NULL REFERENCES meal_suggestions(id) ON DELETE CASCADE,
+    person TEXT NOT NULL,
+    approve INTEGER NOT NULL,
+    comment TEXT,
+    at TEXT NOT NULL,
+    PRIMARY KEY (suggestion_id, person)
+);
+CREATE TABLE IF NOT EXISTS sync_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class Database:
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        self._lock = threading.Lock()
+        with self._lock:
+            self._conn.executescript(SCHEMA)
+
+    def query(self, sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._conn.execute(sql, tuple(params)).fetchall()
+
+    def execute(self, sql: str, params: Iterable[Any] = ()) -> int:
+        with self._lock, self._conn:
+            return self._conn.execute(sql, tuple(params)).lastrowid
+
+    # ---- sync state ---------------------------------------------------------
+
+    def get_state(self, key: str, default: str | None = None) -> str | None:
+        rows = self.query("SELECT value FROM sync_state WHERE key = ?", (key,))
+        return rows[0]["value"] if rows else default
+
+    def set_state(self, key: str, value: str) -> None:
+        self.execute(
+            "INSERT INTO sync_state (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+    # ---- products -----------------------------------------------------------
+
+    def product_names(self) -> list[str]:
+        return [r["name"] for r in self.query("SELECT name FROM products ORDER BY name")]
+
+    def alias_lookup(self, store: str, raw_names: Iterable[str]) -> dict[str, int]:
+        names = list(raw_names)
+        if not names:
+            return {}
+        marks = ",".join("?" * len(names))
+        rows = self.query(
+            f"SELECT raw_name, product_id FROM product_aliases WHERE store = ? AND raw_name IN ({marks})",
+            [store, *names],
+        )
+        return {r["raw_name"]: r["product_id"] for r in rows}
+
+    def upsert_product(self, store: str, p: NormalizedProduct) -> int:
+        """Create the product if new (first estimate wins) and record the alias."""
+        with self._lock, self._conn:
+            row = self._conn.execute("SELECT id FROM products WHERE name = ?", (p.canonical_name,)).fetchone()
+            if row:
+                pid = row["id"]
+            else:
+                pid = self._conn.execute(
+                    "INSERT INTO products (name, category, is_food, storage, shelf_life_days, "
+                    "opened_shelf_life_days, servings_per_unit) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (p.canonical_name, p.category, int(p.is_food), p.storage, p.shelf_life_days,
+                     p.opened_shelf_life_days, p.servings_per_unit),
+                ).lastrowid
+            self._conn.execute(
+                "INSERT OR REPLACE INTO product_aliases (store, raw_name, product_id) VALUES (?, ?, ?)",
+                (store, p.raw_name, pid),
+            )
+        return pid
+
+    # ---- receipts -----------------------------------------------------------
+
+    def has_receipt(self, store: str, external_id: str) -> bool:
+        return bool(self.query("SELECT 1 FROM receipts WHERE store = ? AND external_id = ?", (store, external_id)))
+
+    def save_receipt(self, source: str, external_id: str, receipt: ExtractedReceipt,
+                     product_ids: dict[str, int]) -> int:
+        """Insert or replace a receipt. A later email for the same order (e.g.
+        'delivered' after 'thanks for your order') replaces the items, so
+        substitutions and out-of-stock removals are reflected."""
+        purchased = receipt.purchased_at or datetime.now().date().isoformat()
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM receipts WHERE store = ? AND external_id = ?",
+                               (receipt.store, external_id))
+            rid = self._conn.execute(
+                "INSERT INTO receipts (source, store, external_id, purchased_at, total, note, ingested_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (source, receipt.store, external_id, purchased, receipt.total, receipt.note, _now()),
+            ).lastrowid
+            self._conn.executemany(
+                "INSERT INTO purchase_items (receipt_id, raw_name, product_id, quantity, unit_price, total_price) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [(rid, ln.raw_name, product_ids.get(ln.raw_name), ln.quantity, ln.unit_price, ln.total_price)
+                 for ln in receipt.lines],
+            )
+        return rid
+
+    def purchase_history(self) -> list[sqlite3.Row]:
+        return self.query(
+            "SELECT p.id AS product_id, p.name, p.category, p.is_food, p.storage, p.shelf_life_days, "
+            "r.purchased_at, r.store, SUM(i.quantity) AS quantity "
+            "FROM purchase_items i JOIN receipts r ON r.id = i.receipt_id "
+            "JOIN products p ON p.id = i.product_id "
+            "GROUP BY p.id, r.id ORDER BY r.purchased_at"
+        )
+
+    def adjustments(self) -> list[sqlite3.Row]:
+        return self.query("SELECT product_id, at, kind FROM adjustments ORDER BY at")
+
+    def add_adjustment(self, product_id: int, kind: str, note: str = "") -> None:
+        self.execute("INSERT INTO adjustments (product_id, at, kind, note) VALUES (?, ?, ?, ?)",
+                     (product_id, datetime.now().date().isoformat(), kind, note))
+
+    # ---- meal suggestions ---------------------------------------------------
+
+    def add_suggestion(self, idea: MealIdea) -> int:
+        return self.execute(
+            "INSERT INTO meal_suggestions (created_at, date, meal_type, name, payload) VALUES (?, ?, ?, ?, ?)",
+            (_now(), idea.date, idea.meal_type, idea.name, idea.model_dump_json()),
+        )
+
+    def get_suggestion(self, sid: int) -> tuple[sqlite3.Row, MealIdea] | None:
+        rows = self.query("SELECT * FROM meal_suggestions WHERE id = ?", (sid,))
+        if not rows:
+            return None
+        return rows[0], MealIdea.model_validate_json(rows[0]["payload"])
+
+    def decide_suggestion(self, sid: int, status: str, beacon_entry_id: str | None = None) -> None:
+        self.execute(
+            "UPDATE meal_suggestions SET status = ?, beacon_entry_id = COALESCE(?, beacon_entry_id), "
+            "decided_at = ? WHERE id = ?",
+            (status, beacon_entry_id, _now(), sid),
+        )
+
+    def rate_suggestion(self, sid: int, rating: int) -> None:
+        self.execute("UPDATE meal_suggestions SET rating = ? WHERE id = ?", (rating, sid))
+
+    def suggestions(self, status: str | None = None, limit: int = 200) -> list[sqlite3.Row]:
+        if status:
+            return self.query("SELECT * FROM meal_suggestions WHERE status = ? ORDER BY id DESC LIMIT ?",
+                              (status, limit))
+        return self.query("SELECT * FROM meal_suggestions ORDER BY id DESC LIMIT ?", (limit,))
+
+    def vote(self, sid: int, person: str, approve: bool, comment: str = "") -> None:
+        self.execute(
+            "INSERT INTO meal_votes (suggestion_id, person, approve, comment, at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(suggestion_id, person) DO UPDATE SET approve = excluded.approve, "
+            "comment = excluded.comment, at = excluded.at",
+            (sid, person, int(approve), comment, _now()),
+        )
+
+    def votes(self, sid: int) -> dict[str, tuple[bool, str]]:
+        return {r["person"]: (bool(r["approve"]), r["comment"] or "")
+                for r in self.query("SELECT * FROM meal_votes WHERE suggestion_id = ?", (sid,))}
+
+    def expire_stale_suggestions(self, today: str) -> None:
+        self.execute("UPDATE meal_suggestions SET status = 'expired' WHERE status = 'pending' AND date < ?",
+                     (today,))
+
+
+def dumps(obj: Any) -> str:
+    return json.dumps(obj, default=str)

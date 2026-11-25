@@ -1,0 +1,278 @@
+"""The agent's jobs, wired together. Scheduler, web UI and HA actions all call these."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from . import preferences
+from .config import Settings
+from .db import Database
+from .integrations.beacon import BeaconClient
+from .integrations.grocy import GrocyClient
+from .integrations.ha import ACTION_PREFIX, HomeAssistant
+from .inventory import Adjustment, PantryItem, Purchase, estimate, pantry_summary, restock_candidates
+from .llm import Claude
+from .models import ExtractedReceipt
+from .sources import imap_mail, receipt_scan
+from .sources.email_html import email_to_llm_text
+
+log = logging.getLogger(__name__)
+
+
+class PantryService:
+    def __init__(self, settings: Settings):
+        self.s = settings
+        self.db = Database(settings.db_path)
+        self.claude = Claude(settings.anthropic_api_key, settings.model, settings.extraction_model)
+        self.ha = HomeAssistant(settings.ha_url, settings.ha_token)
+        self.beacon = BeaconClient(settings.beacon_url)
+        self.grocy = GrocyClient(settings.grocy.url, settings.grocy.api_key) if settings.grocy.enabled else None
+        self._lock = asyncio.Lock()  # one ingest/plan job at a time
+
+    # ---- ingest -------------------------------------------------------------
+
+    async def store_receipt(self, source: str, receipt: ExtractedReceipt, fallback_id: str) -> int | None:
+        """Normalize new raw names, save, and mirror to Grocy. Returns new line count."""
+        if not receipt.is_purchase or not receipt.lines:
+            return None
+        store = receipt.store
+        external_id = receipt.order_id or fallback_id
+        existing = self.db.query(
+            "SELECT COUNT(i.id) AS n FROM receipts r LEFT JOIN purchase_items i ON i.receipt_id = r.id "
+            "WHERE r.store = ? AND r.external_id = ?", (store, external_id))
+        prev_lines = existing[0]["n"] if existing else 0
+        # A later email for the same order replaces it, unless it lists far fewer
+        # items (e.g. a "Delivered: X +40 items" teaser after a full confirmation).
+        if prev_lines and len(receipt.lines) < 0.8 * prev_lines:
+            log.info("keeping fuller copy of %s order %s (%d vs %d lines)", store, external_id,
+                     prev_lines, len(receipt.lines))
+            return None
+
+        raw = list(dict.fromkeys(ln.raw_name for ln in receipt.lines))
+        ids = self.db.alias_lookup(store, raw)
+        unknown = [n for n in raw if n not in ids]
+        if unknown:
+            batch = await asyncio.to_thread(self.claude.normalize, store, unknown, self.db.product_names())
+            for p in batch.products:
+                if p.raw_name in unknown:
+                    ids[p.raw_name] = self.db.upsert_product(store, p)
+        self.db.save_receipt(source, external_id, receipt, ids)
+        is_new = not prev_lines
+        if self.grocy and is_new:
+            await self._mirror_to_grocy(receipt, ids)
+        return len(receipt.lines)
+
+    async def _mirror_to_grocy(self, receipt: ExtractedReceipt, ids: dict[str, int]) -> None:
+        purchased = date.fromisoformat(receipt.purchased_at) if receipt.purchased_at else date.today()
+        for ln in receipt.lines:
+            pid = ids.get(ln.raw_name)
+            if pid is None:
+                continue
+            row = self.db.query("SELECT * FROM products WHERE id = ?", (pid,))[0]
+            if not row["is_food"]:
+                continue
+            try:
+                gid = row["grocy_product_id"] or await self.grocy.ensure_product(row["name"], row["shelf_life_days"])
+                if not row["grocy_product_id"]:
+                    self.db.execute("UPDATE products SET grocy_product_id = ? WHERE id = ?", (gid, pid))
+                await self.grocy.add_stock(gid, ln.quantity, purchased, row["shelf_life_days"], ln.unit_price)
+            except Exception:
+                log.exception("Grocy mirror failed for %s", row["name"])
+
+    async def ingest_email(self) -> int:
+        added = 0
+        for account in self.s.email_accounts:
+            key = f"email_since:{account.name}"
+            since = date.fromisoformat(self.db.get_state(key) or
+                                       (date.today() - timedelta(days=self.s.email_lookback_days)).isoformat())
+            msgs = await asyncio.to_thread(imap_mail.fetch_order_emails, account, since)
+            for m in msgs:
+                seen_key = f"email_seen:{m.message_id}"
+                if self.db.get_state(seen_key):
+                    continue
+                text = email_to_llm_text(m.subject, m.sender, m.date, m.html, m.text)
+                try:
+                    receipt = await asyncio.to_thread(self.claude.extract_receipt_text, text, m.store)
+                    n = await self.store_receipt(f"email:{account.name}", receipt, fallback_id=m.message_id)
+                    added += n or 0
+                    self.db.set_state(seen_key, "1")
+                except Exception:
+                    log.exception("failed to ingest %s email %r", m.store, m.subject)
+            self.db.set_state(key, date.today().isoformat())
+        log.info("email ingest: %d lines", added)
+        return added
+
+    async def ingest_costco_web(self) -> int:
+        if not self.s.costco.enabled:
+            return 0
+        from .sources.costco_web import CostcoNeedsVerification, fetch_warehouse_receipts
+        try:
+            receipts = await fetch_warehouse_receipts(self.s.costco.username, self.s.costco.password,
+                                                      self.s.data_dir / "costco-profile", self.s.costco.lookback_days)
+        except CostcoNeedsVerification:
+            await self._notify_all("Costco sign-in needs you",
+                                   "costco.com asked for a verification code. Open the Pantry panel > Costco to finish.")
+            return 0
+        added = 0
+        for r in receipts:
+            if r.order_id and self.db.has_receipt("costco", r.order_id):
+                continue
+            added += await self.store_receipt("costco_web", r, fallback_id=f"costco-{r.purchased_at}") or 0
+        return added
+
+    async def ingest_scans(self) -> int:
+        added = 0
+        for path in receipt_scan.pending_files(Path(self.s.receipts_dir)):
+            data = path.read_bytes()
+            try:
+                receipt = await asyncio.to_thread(self.claude.extract_receipt_file, data,
+                                                  receipt_scan.media_type(path))
+                added += await self.store_receipt("scan", receipt, fallback_id=receipt_scan.content_id(data)) or 0
+                receipt_scan.archive(path, ok=True)
+            except Exception:
+                log.exception("failed to read receipt %s", path.name)
+                receipt_scan.archive(path, ok=False)
+        return added
+
+    # ---- pantry -------------------------------------------------------------
+
+    def pantry(self) -> list[PantryItem]:
+        purchases = [Purchase(r["product_id"], r["name"], date.fromisoformat(r["purchased_at"]), r["quantity"],
+                              r["shelf_life_days"], bool(r["is_food"]), r["category"], r["storage"], r["store"])
+                     for r in self.db.purchase_history()]
+        adjustments = [Adjustment(r["product_id"], date.fromisoformat(r["at"]), r["kind"])
+                       for r in self.db.adjustments()]
+        return estimate(purchases, adjustments)
+
+    async def publish_sensors(self) -> None:
+        items = self.pantry()
+        use_soon = [i for i in items if i.status == "use_soon" and i.is_food]
+        restock = restock_candidates(items)
+        pending = self.db.suggestions("pending")
+        await self.ha.set_state("sensor.pantry_use_soon", len(use_soon), {
+            "friendly_name": "Pantry: use soon", "icon": "mdi:food-apple-outline",
+            "items": [{"name": i.name, "by": i.gone_on.isoformat()} for i in use_soon]})
+        await self.ha.set_state("sensor.pantry_restock", len(restock), {
+            "friendly_name": "Pantry: probably need to buy", "icon": "mdi:cart-outline",
+            "items": [{"name": i.name, "store": i.usual_store} for i in restock]})
+        await self.ha.set_state("sensor.pantry_pending_meals", len(pending), {
+            "friendly_name": "Pantry: meal ideas waiting", "icon": "mdi:silverware-fork-knife",
+            "ideas": [{"id": r["id"], "name": r["name"], "date": r["date"]} for r in pending]})
+
+    # ---- meals --------------------------------------------------------------
+
+    async def suggest_meals(self) -> list[int]:
+        today = date.today()
+        self.db.expire_stale_suggestions(today.isoformat())
+        dates = [(today + timedelta(days=d)).isoformat() for d in range(1, self.s.plan_days_ahead + 1)]
+        filled = await self.beacon.filled_slots(dates)
+        pending = {(r["date"], r["meal_type"]) for r in self.db.suggestions("pending")}
+        open_slots = [f"{d} {mt}" for d in dates for mt in self.s.meal_types
+                      if (d, mt) not in filled and (d, mt) not in pending][: self.s.suggestions_per_run]
+        if not open_slots:
+            log.info("no open meal slots in the next %d days", self.s.plan_days_ahead)
+            return []
+        items = self.pantry()
+        plan = await asyncio.to_thread(
+            self.claude.suggest_meals, pantry=pantry_summary(items),
+            preferences=preferences.preference_summary(self.db, items),
+            recent_meals=preferences.recent_meals(self.db), slots=open_slots,
+            household_notes=self.s.household_notes)
+        ids = []
+        for idea in plan.ideas:
+            sid = self.db.add_suggestion(idea)
+            ids.append(sid)
+            day = datetime.fromisoformat(idea.date).strftime("%a")
+            missing = f" Need: {', '.join(idea.missing_items)}." if idea.missing_items else ""
+            await self._notify_all(
+                f"{day} {idea.meal_type.lower()}: {idea.name}?",
+                f"{idea.description}{missing} ({idea.prep_minutes} min)",
+                actions=[{"action": f"{ACTION_PREFIX}ACCEPT_{sid}", "title": "Add to Beacon"},
+                         {"action": f"{ACTION_PREFIX}REJECT_{sid}", "title": "Not this"}],
+                tag=f"pantry-meal-{sid}")
+        await self.publish_sensors()
+        return ids
+
+    async def decide(self, sid: int, accept: bool) -> str:
+        found = self.db.get_suggestion(sid)
+        if not found:
+            return "unknown suggestion"
+        row, idea = found
+        if row["status"] != "pending":
+            return f"already {row['status']}"
+        if not accept:
+            self.db.decide_suggestion(sid, "rejected")
+            await self.publish_sensors()
+            return "rejected"
+        notes = idea.description + (f"\nNeed to buy: {', '.join(idea.missing_items)}" if idea.missing_items else "")
+        entry_id = await self.beacon.add_meal(date=idea.date, meal_type=idea.meal_type, name=idea.name,
+                                              notes=notes, ingredients=idea.ingredients)
+        self.db.decide_suggestion(sid, "accepted", entry_id)
+        await self.publish_sensors()
+        return "added to Beacon"
+
+    async def vote(self, sid: int, person: str, approve: bool, comment: str = "") -> str:
+        """One household member's answer. Applies the approval rule:
+        'all' -> on Beacon once every member approves, dropped if anyone declines;
+        'any' -> on Beacon at the first yes, dropped once everyone declines."""
+        found = self.db.get_suggestion(sid)
+        if not found:
+            return "unknown suggestion"
+        if found[0]["status"] != "pending":
+            return f"already {found[0]['status']}"
+        members = self.s.mcp.household
+        match = next((m for m in members if m.lower() == person.strip().lower()), None)
+        if match is None:
+            return f"unknown person; expected one of {', '.join(members)}"
+        self.db.vote(sid, match, approve, comment)
+        votes = self.db.votes(sid)
+        yes = {p for p, (v, _) in votes.items() if v}
+        no = {p for p, (v, _) in votes.items() if not v}
+        if self.s.mcp.approval == "any":
+            if yes:
+                return await self.decide(sid, True)
+            if no >= set(members):
+                return await self.decide(sid, False)
+        else:
+            if no:
+                return await self.decide(sid, False)
+            if yes >= set(members):
+                return await self.decide(sid, True)
+        waiting = [m for m in members if m not in votes]
+        return f"recorded; waiting on {', '.join(waiting)}"
+
+    async def handle_action(self, action: str) -> None:
+        # PANTRY_ACCEPT_<id> / PANTRY_REJECT_<id>
+        verb, _, sid = action.removeprefix(ACTION_PREFIX).partition("_")
+        if verb in ("ACCEPT", "REJECT") and sid.isdigit():
+            log.info("notification action %s -> %s", action, await self.decide(int(sid), verb == "ACCEPT"))
+
+    async def shopping_advice(self):
+        items = self.pantry()
+        upcoming = "\n".join(f"- {r['date']}: {r['name']}" for r in self.db.query(
+            "SELECT date, name FROM meal_suggestions WHERE status = 'accepted' AND date >= ?",
+            (date.today().isoformat(),)))
+        return await asyncio.to_thread(self.claude.shopping_advice, pantry=pantry_summary(items),
+                                       preferences=preferences.preference_summary(self.db, items),
+                                       upcoming_meals=upcoming)
+
+    # ---- helpers ------------------------------------------------------------
+
+    async def _notify_all(self, title: str, message: str, actions=None, tag=None) -> None:
+        for svc in self.s.notify_services:
+            try:
+                await self.ha.notify(svc, title, message, actions=actions, tag=tag)
+            except Exception:
+                log.exception("notify.%s failed", svc)
+
+    async def run_locked(self, name: str, coro_fn):
+        async with self._lock:
+            log.info("job %s: start", name)
+            try:
+                return await coro_fn()
+            finally:
+                log.info("job %s: done", name)
+

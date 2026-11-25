@@ -1,0 +1,101 @@
+name: Pantry Agent
+version: "0.1.0"
+slug: pantry_agent
+description: >-
+  Pulls grocery history from Walmart, Costco and Aldi (email, costco.com and
+  scanned receipts), estimates what's still in the pantry, and suggests meals
+  that land on the Beacon meal plan when accepted.
+url: https://github.com/ben-hawks/pantry-agent
+arch:
+  - aarch64
+  - amd64
+init: false
+startup: application
+boot: auto
+homeassistant_api: true
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:fridge-outline
+panel_title: Pantry
+map:
+  - share:rw
+ports:
+  8100/tcp: null
+ports_description:
+  8100/tcp: MCP connector for Claude / Claude Duet (only when mcp.enabled)
+options:
+  anthropic_api_key: ""
+  model: claude-opus-5-5
+  extraction_model: claude-opus-5-5
+  email_accounts: []
+  email_poll_minutes: 60
+  email_lookback_days: 180
+  costco:
+    enabled: false
+    username: ""
+    password: ""
+    lookback_days: 180
+    run_at: "04:17"
+  receipts_dir: /share/pantry_agent/receipts
+  beacon_url: http://bc015843-beacon:3000
+  grocy:
+    enabled: false
+    url: ""
+    api_key: ""
+  notify_services:
+    - mobile_app_pixel_11
+    - mobile_app_pixel_11_meg
+  suggest_at: "15:23"
+  suggestions_per_run: 3
+  plan_days_ahead: 3
+  meal_types:
+    - Dinner
+  household_notes: ""
+  mcp:
+    enabled: false
+    port: 8100
+    path_token: ""
+    household:
+      - Ben
+      - Meg
+    approval: all
+schema:
+  anthropic_api_key: password
+  model: str
+  extraction_model: str
+  email_accounts:
+    - name: str
+      imap_host: str
+      username: str
+      password: password
+      stores:
+        - "list(walmart|costco|aldi)"
+  email_poll_minutes: int(5,)
+  email_lookback_days: int(1,)
+  costco:
+    enabled: bool
+    username: str
+    password: password
+    lookback_days: int(1,)
+    run_at: match(^\d{2}:\d{2}$)
+  receipts_dir: str
+  beacon_url: url
+  grocy:
+    enabled: bool
+    url: str
+    api_key: password
+  notify_services:
+    - str
+  suggest_at: match(^\d{2}:\d{2}$)
+  suggestions_per_run: int(1,10)
+  plan_days_ahead: int(1,14)
+  meal_types:
+    - "list(Breakfast|Lunch|Dinner|Snack)"
+  household_notes: str
+  mcp:
+    enabled: bool
+    port: port
+    path_token: password
+    household:
+      - str
+    approval: list(any|all)

@@ -1,0 +1,82 @@
+"""Schemas shared by the LLM layer, the database and the web UI.
+
+The LLM-facing models are used as structured-output schemas, so keep their
+field descriptions precise: they are the extraction instructions.
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+Storage = Literal["pantry", "fridge", "freezer", "counter"]
+Category = Literal[
+    "produce", "meat_seafood", "dairy_eggs", "bakery", "frozen", "pantry_staple",
+    "snack", "beverage", "condiment_spice", "deli_prepared", "household", "personal_care",
+    "pet", "other",
+]
+
+
+# ---- Receipt extraction -------------------------------------------------------
+
+class ReceiptLine(BaseModel):
+    raw_name: str = Field(description="Item name exactly as printed on the receipt/email, abbreviations included.")
+    quantity: float = Field(description="Number of units bought. Weighed items: 1.")
+    unit_price: float | None = Field(description="Price per unit in USD, if shown.")
+    total_price: float | None = Field(description="Line total in USD after item discounts, if shown.")
+    weight_lb: float | None = Field(description="Weight in pounds for weighed items, else null.")
+
+
+class ExtractedReceipt(BaseModel):
+    is_purchase: bool = Field(description="False if this is not a completed or placed order (ads, surveys, shipping notices with no items).")
+    store: Literal["walmart", "costco", "aldi", "other"]
+    order_id: str | None = Field(description="Order number, receipt barcode or transaction id if present.")
+    purchased_at: str | None = Field(description="Purchase or order date as YYYY-MM-DD.")
+    lines: list[ReceiptLine]
+    total: float | None = Field(description="Order total in USD, if shown.")
+    note: str = Field(description="Anything ambiguous, e.g. items shown only as '+38 more'. Empty if none.")
+
+
+# ---- Product normalization ----------------------------------------------------
+
+class NormalizedProduct(BaseModel):
+    raw_name: str = Field(description="The raw_name this entry normalizes, copied exactly.")
+    canonical_name: str = Field(description="Short generic product name a person would say, e.g. 'broccoli florets', 'large eggs', 'whole milk'. Reuse a name from the known-products list when it is the same product.")
+    category: Category
+    is_food: bool
+    storage: Storage = Field(description="Where it is kept after purchase.")
+    shelf_life_days: int = Field(description="Typical days until it should be eaten or tossed, unopened, in that storage (USDA FoodKeeper style). Non-food: typical days a household takes to use one unit.")
+    opened_shelf_life_days: int | None = Field(description="Days it lasts once opened, if meaningfully different.")
+    servings_per_unit: float | None = Field(description="Rough household servings in one unit, for food.")
+
+
+class NormalizedBatch(BaseModel):
+    products: list[NormalizedProduct]
+
+
+# ---- Meal planning ------------------------------------------------------------
+
+class MealIdea(BaseModel):
+    name: str = Field(description="Short meal name for a calendar, e.g. 'Sheet-pan chicken fajitas'.")
+    meal_type: Literal["Breakfast", "Lunch", "Dinner", "Snack"]
+    date: str = Field(description="YYYY-MM-DD of the open slot this idea fills.")
+    description: str = Field(description="One or two sentences on what it is and why it fits now.")
+    ingredients: list[str] = Field(description="Ingredient lines with rough amounts.")
+    uses_pantry_items: list[str] = Field(description="Canonical pantry product names this uses, especially expiring ones.")
+    missing_items: list[str] = Field(description="Ingredients not in the pantry that would need buying.")
+    prep_minutes: int
+
+
+class MealPlan(BaseModel):
+    ideas: list[MealIdea]
+
+
+class PurchaseSuggestion(BaseModel):
+    item: str
+    reason: str = Field(description="Why: running low, upcoming meals, or a frequently liked item.")
+    store: Literal["walmart", "costco", "aldi", "any"]
+
+
+class ShoppingAdvice(BaseModel):
+    suggestions: list[PurchaseSuggestion]
