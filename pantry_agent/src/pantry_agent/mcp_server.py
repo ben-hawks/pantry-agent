@@ -155,14 +155,21 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         ids = await svc.run_locked("suggest", svc.suggest_meals)
         return f"created {len(ids)} idea(s)" if ids else "no open meal slots to fill"
 
-    @mcp.tool(description="Correct the pantry estimate: kind is used_up, tossed, or still_have.")
-    async def update_pantry_item(product_name: str, kind: str) -> str:
-        if kind not in ("used_up", "tossed", "still_have"):
-            return "kind must be used_up, tossed, or still_have"
+    @mcp.tool(description="Correct the pantry estimate. kind is used_up, tossed, still_have, or set_quantity "
+                          "(with `quantity`: how many are left, e.g. 1 of the 2 gallons of milk).")
+    async def update_pantry_item(product_name: str, kind: str, quantity: float | None = None) -> str:
+        if kind not in ("used_up", "tossed", "still_have", "set_quantity"):
+            return "kind must be used_up, tossed, still_have, or set_quantity"
+        if kind == "set_quantity" and (quantity is None or quantity < 0):
+            return "set_quantity needs a quantity of 0 or more"
         rows = svc.db.query("SELECT id, name FROM products WHERE lower(name) = lower(?)", (product_name,)) or \
             svc.db.query("SELECT id, name FROM products WHERE lower(name) LIKE lower(?)", (f"%{product_name}%",))
         if len(rows) != 1:
             return f"matched {len(rows)} products: {', '.join(r['name'] for r in rows[:10]) or 'none'}"
+        if kind == "set_quantity":
+            svc.db.set_quantity(rows[0]["id"], quantity, note="claude")
+            await svc.publish_sensors()
+            return f"{rows[0]['name']}: {quantity:g} left"
         svc.db.add_adjustment(rows[0]["id"], kind)
         await svc.publish_sensors()
         return f"{rows[0]['name']}: {kind.replace('_', ' ')}"

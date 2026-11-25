@@ -53,6 +53,15 @@ CREATE TABLE IF NOT EXISTS purchase_items (
     unit_price REAL,
     total_price REAL
 );
+-- "We have N left" corrections (separate table: adjustments.kind has a CHECK constraint).
+CREATE TABLE IF NOT EXISTS quantity_adjustments (
+    id INTEGER PRIMARY KEY,
+    product_id INTEGER NOT NULL REFERENCES products(id),
+    at TEXT NOT NULL,
+    quantity REAL NOT NULL,
+    note TEXT,
+    created_at TEXT
+);
 -- Household corrections: "we used it up", "tossed it", "still have it".
 CREATE TABLE IF NOT EXISTS adjustments (
     id INTEGER PRIMARY KEY,
@@ -107,6 +116,7 @@ class Database:
 
     # Columns added after the first release; ALTER TABLE keeps existing databases.
     _ADDED_COLUMNS = {
+        "adjustments": {"created_at": "TEXT"},  # orders same-day corrections
         "meal_suggestions": {
             "made": "INTEGER",            # 1 made, 0 not made, NULL not known yet
             "made_at": "TEXT",
@@ -216,14 +226,24 @@ class Database:
             "GROUP BY p.id, r.id ORDER BY r.purchased_at"
         )
 
-    def adjustments(self) -> list[sqlite3.Row]:
-        return self.query("SELECT product_id, at, kind FROM adjustments ORDER BY at")
+    def adjustments(self) -> list[dict]:
+        """All corrections, in the order they were made (date, then entry order)."""
+        rows = [{**dict(r), "quantity": None} for r in
+                self.query("SELECT product_id, at, kind, created_at, rowid AS seq FROM adjustments")]
+        rows += [{**dict(r), "kind": "set_qty"} for r in
+                 self.query("SELECT product_id, at, quantity, created_at, rowid AS seq FROM quantity_adjustments")]
+        return sorted(rows, key=lambda r: (r["at"], r["created_at"] or "", r["seq"]))
+
+    def set_quantity(self, product_id: int, quantity: float, note: str = "") -> None:
+        self.execute("INSERT INTO quantity_adjustments (product_id, at, quantity, note, created_at) "
+                     "VALUES (?, ?, ?, ?, ?)",
+                     (product_id, datetime.now().date().isoformat(), max(0.0, quantity), note, datetime.now().isoformat()))
 
     def add_adjustment(self, product_id: int, kind: str, note: str = "", at: str | None = None) -> None:
         """`at` (YYYY-MM-DD) dates the correction; a meal's used-up items are dated the meal day,
         so groceries bought after it aren't affected."""
-        self.execute("INSERT INTO adjustments (product_id, at, kind, note) VALUES (?, ?, ?, ?)",
-                     (product_id, at or datetime.now().date().isoformat(), kind, note))
+        self.execute("INSERT INTO adjustments (product_id, at, kind, note, created_at) VALUES (?, ?, ?, ?, ?)",
+                     (product_id, at or datetime.now().date().isoformat(), kind, note, datetime.now().isoformat()))
 
     def find_product(self, name: str) -> int | None:
         """Exact name (case-insensitive), else a single partial match."""

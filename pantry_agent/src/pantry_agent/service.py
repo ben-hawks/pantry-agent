@@ -194,7 +194,7 @@ class PantryService:
         purchases = [Purchase(r["product_id"], r["name"], date.fromisoformat(r["purchased_at"]), r["quantity"],
                               r["shelf_life_days"], bool(r["is_food"]), r["category"], r["storage"], r["store"])
                      for r in self.db.purchase_history()]
-        adjustments = [Adjustment(r["product_id"], date.fromisoformat(r["at"]), r["kind"])
+        adjustments = [Adjustment(r["product_id"], date.fromisoformat(r["at"]), r["kind"], r["quantity"])
                        for r in self.db.adjustments()]
         return estimate(purchases, adjustments, drop_expired_after_days=self.s.drop_expired_after_days)
 

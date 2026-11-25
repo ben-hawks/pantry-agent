@@ -226,10 +226,10 @@ async def test_panel_lists_and_disconnects(server):
                           redirect_uri=CLAUDE_CB, code_verifier=verifier)).json()["access_token"]
     panel = httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(svc)), base_url="http://panel")
     async with panel:
-        html = (await panel.get("/")).text
-        assert "Connected Claude apps" in html and "<td>Ben</td>" in html and "Disconnect" in html
+        html = (await panel.get("/settings")).text
+        assert "<h2>Claude</h2>" in html and "<b>Ben</b>" in html and "Disconnect" in html
         r = await panel.post("/connections/disconnect", data={"client_id": client["client_id"], "person": "Ben"})
         assert r.status_code == 303
-        assert "Nobody connected yet" in (await panel.get("/")).text
+        assert "Nobody connected yet" in (await panel.get("/settings")).text
     async with httpx.AsyncClient(base_url=base) as http:
         assert (await http.post("/mcp", json={}, headers={"Authorization": f"Bearer {at}"})).status_code == 401

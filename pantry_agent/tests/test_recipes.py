@@ -31,13 +31,13 @@ async def test_idea_cards_show_description_and_link_to_recipe(svc):  # noqa: F81
     [sid] = await svc.suggest_meals()
     async with panel(svc) as http:
         page = (await http.get("/")).text
-        assert "Uses mushrooms." in page and "30 min · serves 2" in page
+        assert "Uses mushrooms." in page and "30 min" in page and "\U0001F465 2" in page
         assert "Need to buy: egg noodles" in page and f'href="recipes/{sid}"' in page
 
         recipe = (await http.get(f"/recipes/{sid}")).text
         assert "<h1>Mushroom stroganoff</h1>" in recipe and "serves 2" in recipe
-        assert "<li>8 oz mushrooms</li>" in recipe
-        assert "<ol><li>Boil the noodles.</li><li>Brown the mushrooms in butter, 6-8 min.</li>" in recipe
+        assert "<span>8 oz mushrooms</span>" in recipe
+        assert '<ol class="steps"><li>Boil the noodles.</li><li>Brown the mushrooms in butter, 6-8 min.</li>' in recipe
         assert "Waiting for a decision" in recipe and 'href="../"' in recipe
         assert (await http.get("/recipes/999")).status_code == 404
 
@@ -77,7 +77,7 @@ async def test_older_idea_gets_a_recipe_on_demand_and_beacon_is_refreshed(svc): 
         r = await http.post(f"/recipes/{sid2}/write", headers={"X-Ingress-Path": "/api/hassio_ingress/T"})
         assert r.status_code == 303 and r.headers["location"] == f"/api/hassio_ingress/T/recipes/{sid2}"
         page = (await http.get(f"/recipes/{sid2}")).text
-        assert "<ol><li>Prepare korma.</li>" in page and "Write the recipe" not in page
+        assert '<ol class="steps"><li>Prepare korma.</li>' in page and "Write the recipe" not in page
     korma = next(p for p in svc.beacon_store["beacon_meal_plans"] if p.get("id") == "bm_existing")
     assert korma["notes"].startswith("Scratch pizza") and "1. Prepare korma." in korma["notes"]
     # Written once, then reused.

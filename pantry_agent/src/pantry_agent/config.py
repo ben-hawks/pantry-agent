@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Store = Literal["walmart", "costco", "aldi"]
 MealType = Literal["Breakfast", "Lunch", "Dinner", "Snack"]
@@ -46,6 +46,8 @@ class McpOptions(BaseModel):
     """Remote MCP connector so each person's Claude (including Claude Duet) can
     read meal ideas and vote. Sign-in is OAuth with Home Assistant as the login;
     the public URL is served by the pantry_agent_gateway HA integration."""
+    model_config = ConfigDict(validate_assignment=True)
+
     enabled: bool = False
     port: int = 8100
     public_url: str = ""  # e.g. https://ha.example.com/api/pantry_agent

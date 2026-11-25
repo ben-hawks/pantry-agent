@@ -169,10 +169,10 @@ async def test_service_and_panel_flow(fake_costco, svc):  # noqa: F811
                                graphql_url=base + "/ebusiness/order/v1/orders/graphql")
     app = create_app(svc)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://p") as http:
-        page = (await http.get("/")).text
+        page = (await http.get("/settings")).text
         assert "Pantry: copy Costco token" in page and "not connected" in page
         r = await http.post("/costco/connect", data={"token": "too short"})
-        assert r.status_code == 303 and "not saved" in (await http.get("/")).text
+        assert r.status_code == 303 and "not saved" in (await http.get("/settings")).text
         r = await http.post("/costco/connect", data={"token": f"{POLICY}|{RT0}"})
         assert r.status_code == 303
         await asyncio.sleep(0.5)  # let the import that saving started finish
@@ -191,7 +191,7 @@ async def test_service_and_panel_flow(fake_costco, svc):  # noqa: F811
     notes = [c for c in svc.ha_calls if "Costco sign-in expired" in json.dumps(c[1])]
     assert len(notes) == 1
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://p") as http:
-        assert "sign-in expired" in (await http.get("/")).text
+        assert "sign-in expired" in (await http.get("/settings")).text
 
 
 CHROMIUM = "/opt/pw-browsers/chromium"

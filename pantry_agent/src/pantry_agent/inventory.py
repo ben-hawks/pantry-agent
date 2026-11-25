@@ -37,7 +37,8 @@ class Purchase:
 class Adjustment:
     product_id: int
     at: date
-    kind: Literal["used_up", "tossed", "still_have"]
+    kind: Literal["used_up", "tossed", "still_have", "set_qty"]
+    quantity: float | None = None  # for set_qty: how many are left as of `at`
 
 
 @dataclass
@@ -48,13 +49,14 @@ class PantryItem:
     storage: str
     is_food: bool
     last_purchased: date
-    quantity: float
+    quantity: float  # on hand now (after any "N left" correction)
     spoils_on: date
     runs_out_on: date | None  # None until there's enough history to learn a rate
     status: Status
     purchase_count: int
     usual_store: str
     days_per_unit: float | None = None
+    bought_quantity: float = 1  # how many the last trip brought home
     stores: dict[str, int] = field(default_factory=dict)
 
     @property
@@ -114,6 +116,12 @@ def estimate(purchases: Iterable[Purchase], adjustments: Iterable[Adjustment] = 
                 # It lasted at least this long; push the consumption estimate out.
                 if runs_out_on is not None and runs_out_on <= a.at:
                     runs_out_on = a.at + timedelta(days=max(1, round((rate or 1) * qty / 2)))
+            elif a.kind == "set_qty" and a.quantity is not None:
+                # The household counted what's left: restart the consumption estimate from here.
+                qty = max(0.0, a.quantity)
+                closed = qty <= 0
+                if rate:
+                    runs_out_on = a.at + timedelta(days=max(1, round(rate * qty)))
 
         gone_on = min(d for d in (spoils_on, runs_out_on) if d is not None)
         if closed or (runs_out_on is not None and runs_out_on <= today):
@@ -138,6 +146,7 @@ def estimate(purchases: Iterable[Purchase], adjustments: Iterable[Adjustment] = 
         items.append(PantryItem(
             product_id=pid, name=latest.name, category=latest.category, storage=latest.storage,
             is_food=latest.is_food, last_purchased=last_day, quantity=qty, spoils_on=spoils_on,
+            bought_quantity=sum(p.quantity for p in last_lot),
             runs_out_on=runs_out_on, status=status, purchase_count=len({p.purchased_at for p in plist}),
             usual_store=max(stores, key=stores.get), days_per_unit=rate, stores=stores,
         ))
@@ -164,5 +173,6 @@ def pantry_summary(items: list[PantryItem], today: date | None = None) -> str:
             continue
         left = (i.gone_on - today).days
         when = f"use within {left}d" if i.status != "likely_out" else "probably gone"
-        lines.append(f"- {i.name} [{i.status}; {i.storage}; {when}; bought {i.last_purchased.isoformat()}]")
+        count = f"{i.quantity:g} on hand; " if i.quantity > 1 else ""
+        lines.append(f"- {i.name} [{i.status}; {count}{i.storage}; {when}; bought {i.last_purchased.isoformat()}]")
     return "\n".join(lines) or "(no purchase history yet)"

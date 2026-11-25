@@ -1,38 +1,30 @@
 """Pantry panel, served through Home Assistant ingress (sidebar: Pantry).
 
-All links are relative because ingress mounts the app under a random prefix.
+Tabs: Meals (./), Pantry, History, Settings, plus a page per recipe. Every
+action posts with ?next=<tab> and comes back to the tab it came from.
 """
 
 from __future__ import annotations
 
 import asyncio
-import html
+import json
 import logging
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
+from . import ui
+from .inventory import PantryItem, restock_candidates
 from .service import PantryService
+from .ui import MEAL_ICON, STATUS_LABEL, STORAGE, e
 
 log = logging.getLogger(__name__)
-e = html.escape
 
-CSS = """
-:root{--bg:#fafaf9;--fg:#1c1917;--muted:#78716c;--card:#fff;--line:#e7e5e4;--accent:#15803d;--warn:#b45309;--bad:#b91c1c}
-@media (prefers-color-scheme:dark){:root{--bg:#1c1917;--fg:#f5f5f4;--muted:#a8a29e;--card:#292524;--line:#44403c;--accent:#4ade80;--warn:#fbbf24;--bad:#f87171}}
-*{box-sizing:border-box}body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
-main{max-width:960px;margin:0 auto}h1{font-size:22px;margin:4px 0 16px}h2{font-size:17px;margin:24px 0 8px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:8px 0}
-table{width:100%;border-collapse:collapse}td,th{padding:6px 4px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
-th{color:var(--muted);font-weight:500;font-size:13px}.muted{color:var(--muted);font-size:13px}
-.use_soon{color:var(--warn)}.expired,.likely_out{color:var(--bad)}.fresh{color:var(--accent)}
-button{font:inherit;padding:5px 10px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
-button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}form{display:inline}
-.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.scroll{overflow-x:auto}
-"""
+NEXT_TABS = {"", "pantry", "history", "settings"}
+MEAL_ORDER = {"Breakfast": 0, "Lunch": 1, "Dinner": 2, "Snack": 3}
 
 
 def _background(svc: PantryService, name: str, fn) -> None:
@@ -45,36 +37,197 @@ def _background(svc: PantryService, name: str, fn) -> None:
     asyncio.create_task(run())
 
 
-def _made_cell(r, today: date) -> str:
-    """Whether a planned meal was made; buttons once its day has passed."""
+def _qty(x: float) -> str:
+    return f"{x:g}"
+
+
+# ---- shared pieces ------------------------------------------------------------
+
+def _summary(svc: PantryService, items: list[PantryItem], today: date) -> str:
+    pills = []
+    if alerts := svc.alerts():
+        pills.append(("settings", "⚠️", f"<b>{len(alerts)}</b> need{'s' if len(alerts) == 1 else ''} attention", "bad"))
+    if n := sum(1 for i in items if i.is_food and i.status == "use_soon"):
+        pills.append(("pantry?f=use_soon", "⏳", f"<b>{n}</b> to use soon", "warn"))
+    if n := len(restock_candidates(items)):
+        pills.append(("pantry?f=likely_out", "\U0001F6D2", f"<b>{n}</b> to restock", ""))
+    if n := len(svc.db.suggestions("pending")):
+        pills.append(("./#ideas", "\U0001F37D️", f"<b>{n}</b> idea{'s' if n > 1 else ''} waiting", ""))
+    if n := len(svc.db.meals_awaiting_outcome(before=today.isoformat())):
+        pills.append(("history#confirm", "✅", f"<b>{n}</b> to confirm", ""))
+    return ui.summary_strip(pills)
+
+
+def _made_badge(r, today: date) -> str:
     if r["made"] == 1:
-        return '<span class="fresh">made</span>' + (' <span class="muted">(assumed)</span>' if r["made_by"] == "auto" else "")
+        return '<span class="made fresh">✓ made</span>' + (' <span class="muted">(assumed)</span>' if r["made_by"] == "auto" else "")
     if r["made"] == 0:
-        return '<span class="muted">not made</span>'
+        return '<span class="made muted">✗ not made</span>'
     if r["date"] >= today.isoformat():
-        return '<span class="muted">upcoming</span>'
-    return (f'<form method="post" action="meals/{r["id"]}/made" class="row">'
-            '<button name="made" value="1" class="primary">Made it</button>'
-            '<button name="made" value="0">Didn\'t</button></form>')
+        return '<span class="made muted">upcoming</span>'
+    return '<span class="made use_soon">not confirmed</span>'
 
 
-def _idea_summary(svc: PantryService, row) -> str:
-    """Description and key facts under a meal idea's title."""
+def _made_buttons(sid: int) -> str:
+    return (f'<form method="post" action="meals/{sid}/made?next=history" class="row">'
+            '<button name="made" value="1" class="primary small">Made it</button>'
+            '<button name="made" value="0" class="small">Didn\'t</button></form>')
+
+
+# ---- Meals tab ------------------------------------------------------------------
+
+def _meal_card(svc: PantryService, row, status_by_name: dict[str, str], today: date) -> str:
     found = svc.db.get_suggestion(row["id"])
     if not found:
         return ""
     idea = found[1]
-    facts = [f"{idea.prep_minutes} min"] + ([f"serves {idea.servings}"] if idea.servings else [])
-    buy = f'<br><span class="use_soon">Need to buy: {e(", ".join(idea.missing_items))}</span>' if idea.missing_items else ""
-    return (f'<p style="margin:6px 0 0">{e(idea.description)}</p>'
-            f'<p class="muted" style="margin:4px 0 0">{" · ".join(facts)}{buy}</p>')
+    sid = row["id"]
+    badges = f'<span class="badge">⏱ {idea.prep_minutes} min</span>'
+    if idea.servings:
+        badges += f' <span class="badge">\U0001F465 {idea.servings}</span>'
+    chips = []
+    for name in idea.uses_pantry_items:
+        st = status_by_name.get(name.lower(), "")
+        cls = "warn" if st == "use_soon" else ("bad" if st in ("expired", "likely_out") else "")
+        mark = " ⏳" if st == "use_soon" else ""
+        title = ' title="Uses it up"' if name in idea.uses_up else ""
+        chips.append(f'<span class="chip {cls}"{title}>{e(name)}{mark}</span>')
+    buy = f'<div class="buy">\U0001F6D2 Need to buy: {e(", ".join(idea.missing_items))}</div>' if idea.missing_items else ""
+    votes = ""
+    people = svc.s.mcp.names
+    got = svc.db.votes(sid)
+    if people and (svc.s.mcp.enabled or got):
+        def v(p):
+            if p not in got:
+                return f"{e(p)} …"
+            return f'{e(p)} <span class="{"fresh" if got[p][0] else "expired"}">{"✓" if got[p][0] else "✗"}</span>'
+        votes = '<div class="votes">' + " · ".join(v(p) for p in people) + "</div>"
+    return f"""<article class="card meal" id="idea-{sid}">
+      <div><span class="icon">{MEAL_ICON.get(idea.meal_type, "\U0001F37D")}</span>
+        <span class="when">{e(ui.friendly_date(idea.date, today))} · {e(idea.meal_type)}</span></div>
+      <h3><a href="recipes/{sid}">{e(idea.name)}</a></h3>
+      <div class="row">{badges}</div>
+      <p class="desc">{e(idea.description)}</p>
+      <div class="chips">{"".join(chips)}</div>{buy}{votes}
+      <div class="actions">
+        <a class="btn ghost" href="recipes/{sid}">Recipe</a>
+        <form method="post" action="suggestions/{sid}/reject?next="><button class="ghost">Not this</button></form>
+        <form method="post" action="suggestions/{sid}/accept?next="><button class="primary">Add to Beacon</button></form>
+      </div></article>"""
 
 
-def _page(title: str, body: str) -> str:
-    return (f'<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" '
-            f'content="width=device-width,initial-scale=1"><title>{e(title)}</title><style>{CSS}'
-            '@media print{.noprint{display:none}body{background:#fff;color:#000}.card{border:none;padding:0}}'
-            f'</style></head><body><main>{body}</main></body></html>')
+async def _week(svc: PantryService, today: date) -> str:
+    days = [today + timedelta(days=n) for n in range(7)]
+    keys = {d.isoformat() for d in days}
+    planned: list[dict] = []
+    try:
+        planned = [p for p in await asyncio.wait_for(svc.beacon.meal_plan(), timeout=4) if p.get("date") in keys]
+    except Exception:  # Beacon unreachable: fall back to what we planned ourselves
+        planned = [{"date": r["date"], "meal_type": r["meal_type"], "name": r["name"], "id": r["beacon_entry_id"]}
+                   for r in svc.db.suggestions("accepted") if r["date"] in keys]
+    ours = {r["beacon_entry_id"]: r["id"] for r in svc.db.suggestions("accepted") if r["beacon_entry_id"]}
+    ideas = [r for r in svc.db.suggestions("pending") if r["date"] in keys]
+
+    cols = []
+    for d in days:
+        k = d.isoformat()
+        slots = sorted([(MEAL_ORDER.get(p.get("meal_type"), 9), p.get("meal_type", ""), p.get("name", ""),
+                         ours.get(p.get("id")), False) for p in planned if p.get("date") == k]
+                       + [(MEAL_ORDER.get(r["meal_type"], 9), r["meal_type"], r["name"], r["id"], True)
+                          for r in ideas if r["date"] == k])
+        cells = "".join(
+            f'<div class="slot{" idea" if is_idea else ""}"><span class="t">{e(mt)}{" · idea" if is_idea else ""}</span>'
+            + (f'<a href="recipes/{sid}">{e(name)}</a>' if sid else e(name)) + "</div>"
+            for _, mt, name, sid, is_idea in slots) or '<p class="muted">Nothing planned</p>'
+        label = ui.friendly_date(k, today) if (d - today).days < 2 else d.strftime("%a ") + str(d.day)
+        cols.append(f'<div class="day{" today" if d == today else ""}"><h4>{e(label)}</h4>{cells}</div>')
+    return f'<div class="week">{"".join(cols)}</div>'
+
+
+# ---- Pantry tab -----------------------------------------------------------------
+
+def _pantry_item(i: PantryItem, today: date) -> str:
+    left = (i.gone_on - today).days
+    total = max(1, (i.gone_on - i.last_purchased).days)
+    pct = round(ui.fresh_fraction(total, left) * 100) if i.status not in ("expired", "likely_out") else 4
+    when = ui.friendly_date(i.last_purchased.isoformat(), today)
+    meta = [f"bought {when.lower() if when in ('Today', 'Yesterday') else when}", e(i.usual_store.title())]
+    if i.purchase_count > 1:
+        meta.append(f"{i.purchase_count}× bought")
+    stepper = ""
+    if i.bought_quantity > 1 or i.quantity > 1:
+        stepper = (f'<form method="post" action="products/{i.product_id}/quantity?next=pantry" class="row" '
+                   f'title="How many are left">'
+                   f'<button name="quantity" value="{_qty(max(0, i.quantity - 1))}" class="small" aria-label="One fewer">−</button>'
+                   f'<b>{_qty(i.quantity)}</b>'
+                   f'<button name="quantity" value="{_qty(i.quantity + 1)}" class="small" aria-label="One more">+</button></form>')
+    return f"""<div class="card item" data-status="{i.status}" data-name="{e(i.name.lower())}">
+      <div><div class="name">{e(i.name)}</div><div class="meta">{" · ".join(meta)}</div></div>
+      <div class="left {i.status}">{e(ui.human_left(left, i.status))}</div>
+      <div class="bar"><span class="{i.status}" style="width:{pct}%"></span></div>
+      <div class="acts">{stepper}
+        <form method="post" action="products/{i.product_id}/adjust?next=pantry"><button name="kind" value="used_up" class="small ghost">Used up</button></form>
+        <form method="post" action="products/{i.product_id}/adjust?next=pantry"><button name="kind" value="still_have" class="small ghost">Still have</button></form>
+      </div></div>"""
+
+
+PANTRY_JS = """
+const items=[...document.querySelectorAll('.item')],chips=[...document.querySelectorAll('[data-f]')],q=document.getElementById('q');
+let f=new URLSearchParams(location.search).get('f')||'all';
+function apply(){const t=q.value.trim().toLowerCase();
+  items.forEach(i=>{i.hidden=!((f==='all'||i.dataset.status===f)&&(!t||i.dataset.name.includes(t)))});
+  document.querySelectorAll('.group').forEach(g=>{g.hidden=!g.querySelector('.item:not([hidden])')});
+  chips.forEach(c=>c.classList.toggle('on',c.dataset.f===f));
+  document.getElementById('none').hidden=items.some(i=>!i.hidden);}
+chips.forEach(c=>c.onclick=()=>{f=c.dataset.f;apply()});q.oninput=apply;apply();
+"""
+
+
+# ---- History tab ----------------------------------------------------------------
+
+def _store_chip(store: str) -> str:
+    icon = {"walmart": "\U0001F7E6", "costco": "\U0001F7E5", "aldi": "\U0001F7E7"}.get(store, "\U0001F9FE")
+    return f'<span class="chip">{icon} {e(store.title())}</span>'
+
+
+# ---- Settings tab ---------------------------------------------------------------
+
+def _costco_card(svc: PantryService) -> str:
+    from .sources.costco_api import BOOKMARKLET
+
+    if not svc.s.costco.enabled:
+        return '<p class="muted">Costco import is off (<code>costco.enabled</code> in the add-on options).</p>'
+    status = svc.db.get_state("costco_status") or ("connected" if svc.costco_token() else "not connected")
+    saved = svc.db.get_state("costco_token_saved")
+    healthy = status.startswith(("ok", "connected"))
+    dot = "fresh" if healthy else "expired"
+    since = f" · token saved {e(saved[:10])}" if saved else ""
+    return f"""<div class="card"><div class="spread"><span><span class="{dot}">●</span> <b>Costco</b> {e(status)}<span class="muted">{since}</span></span>
+      <form method="post" action="run/costco?next=settings"><button class="small">Check now</button></form></div>
+      <details {"" if healthy else "open"}><summary class="muted">{"Re-connect" if svc.costco_token() else "Connect"} Costco</summary>
+      <p class="muted">Costco blocks automated sign-in, so you sign in on costco.com in your own browser and give the
+      add-on its sign-in token. It renews itself while imports run.</p>
+      <ol class="muted">
+        <li>Drag this to your bookmarks bar: <a href="{e(BOOKMARKLET)}"><b>Pantry: copy Costco token</b></a></li>
+        <li>Sign in at <a href="https://www.costco.com" target="_blank" rel="noopener">costco.com</a>, then click the bookmark.</li>
+        <li>Paste it here:</li></ol>
+      <form method="post" action="costco/connect?next=settings" class="row" style="display:flex">
+        <input name="token" type="password" autocomplete="off" placeholder="paste token" required style="flex:1">
+        <button class="primary">Save</button></form></details></div>"""
+
+
+# ---- Recipe page ----------------------------------------------------------------
+
+COOK_JS = """
+let lock=null;const b=document.getElementById('cook'),note=document.getElementById('cooknote');
+function off(){lock=null;document.body.classList.remove('cooking');b.textContent='\U0001F373 Cook mode'}
+b.onclick=async()=>{
+  if(lock){await lock.release();off();return}
+  document.body.classList.add('cooking');b.textContent='Exit cook mode';
+  try{lock=await navigator.wakeLock.request('screen');lock.addEventListener('release',off);note.textContent='Screen will stay on.'}
+  catch(err){note.textContent='Bigger text is on, but this browser won\\'t keep the screen awake here.'}
+};
+"""
 
 
 def _recipe_page(svc: PantryService, sid: int) -> str | None:
@@ -82,142 +235,168 @@ def _recipe_page(svc: PantryService, sid: int) -> str | None:
     if not found:
         return None
     row, idea = found
-    facts = [f"{idea.meal_type}, {idea.date}", f"about {idea.prep_minutes} min"]
-    if idea.servings:
-        facts.append(f"serves {idea.servings}")
-    lis = lambda xs: "".join(f"<li>{e(x)}</li>" for x in xs)
+    today = date.today()
+    badges = [f"⏱ about {idea.prep_minutes} min"] + ([f"\U0001F465 serves {idea.servings}"] if idea.servings else [])
+    on_plan = {"accepted": "\U0001F4C5 On the Beacon plan", "pending": "\U0001F914 Waiting for a decision",
+               "rejected": "Passed on", "expired": "Expired"}.get(row["status"], row["status"])
+    ingredients = "".join(f'<label><input type="checkbox"><span>{e(x)}</span></label>' for x in idea.ingredients)
     if idea.steps:
-        method = f"<h2>Steps</h2><ol>{lis(idea.steps)}</ol>"
+        method = '<ol class="steps">' + "".join(f"<li>{e(s)}</li>" for s in idea.steps) + "</ol>"
     else:
-        method = ('<div class="card noprint"><p>This idea was saved before Pantry Agent wrote full recipes.</p>'
+        method = (f'<div class="noprint"><p>This idea was saved before Pantry Agent wrote full recipes.</p>'
                   f'<form method="post" action="{sid}/write"><button class="primary">Write the recipe</button></form>'
                   '<p class="muted">Takes about 20 seconds.</p></div>')
     extras = []
     if idea.uses_up:
-        extras.append(f"<b>Uses up:</b> {e(', '.join(idea.uses_up))}")
-    if idea.uses_pantry_items:
-        extras.append(f"<b>From your pantry:</b> {e(', '.join(idea.uses_pantry_items))}")
+        extras.append(f"<p><b>Uses up</b> {''.join(f'<span class=chip>{e(x)}</span> ' for x in idea.uses_up)}</p>")
     if idea.missing_items:
-        extras.append(f"<b>Need to buy:</b> {e(', '.join(idea.missing_items))}")
-    on_plan = {"accepted": "On the Beacon plan", "pending": "Waiting for a decision",
-               "rejected": "Passed on", "expired": "Expired"}.get(row["status"], row["status"])
-    body = (f'<p class="noprint"><a href="../">&larr; Pantry</a></p><h1>{e(idea.name)}</h1>'
-            f'<p class="muted">{e(" · ".join(facts))} · {e(on_plan)}</p><p>{e(idea.description)}</p>'
-            f'<h2>Ingredients</h2><ul>{lis(idea.ingredients)}</ul>{method}'
-            + (f'<div class="card"><p class="muted">{"<br>".join(extras)}</p></div>' if extras else "")
-            + '<p class="noprint"><button type="button" onclick="print()">Print</button></p>')
-    return _page(idea.name, body)
+        extras.append(f"<p><b>\U0001F6D2 Need to buy</b> {''.join(f'<span class=\"chip warn\">{e(x)}</span> ' for x in idea.missing_items)}</p>")
+    body = f"""<p class="noprint" style="margin-top:14px"><a href="../">&larr; Pantry</a></p>
+      <div class="hero"><div class="when">{MEAL_ICON.get(idea.meal_type, "")} {e(ui.friendly_date(idea.date, today))} · {e(idea.meal_type)}</div>
+      <h1>{e(idea.name)}</h1>
+      <div class="row muted">{" · ".join(e(b) for b in badges)} · {e(on_plan)}</div>
+      <p style="margin-top:10px">{e(idea.description)}</p>
+      <div class="row noprint" style="margin-top:10px"><button id="cook" class="primary">\U0001F373 Cook mode</button>
+        <button type="button" onclick="print()" class="ghost">Print</button><span id="cooknote" class="muted"></span></div></div>
+      <div class="recipe" style="margin-top:14px">
+        <div class="card ingredients"><h2 style="margin-top:0">Ingredients</h2>{ingredients or '<p class="muted">None listed.</p>'}</div>
+        <div class="card"><h2 style="margin-top:0">Steps</h2>{method}</div></div>
+      {f'<div class="card" style="margin-top:14px">{"".join(extras)}</div>' if extras else ""}"""
+    return ui.bare_page(idea.name, body, COOK_JS if idea.steps else "")
 
 
-def _costco_section(svc: PantryService) -> str:
-    from .sources.costco_api import BOOKMARKLET
-
-    if not svc.s.costco.enabled:
-        return '<p class="muted">Costco import is off (costco.enabled in the add-on options).</p>'
-    status = svc.db.get_state("costco_status") or ("connected" if svc.costco_token() else "not connected")
-    saved = svc.db.get_state("costco_token_saved")
-    since = f" &middot; token saved {e(saved[:10])}" if saved else ""
-    return f"""<div class="card">
-      <p>Status: <b>{e(status)}</b>{since}</p>
-      <p class="muted">Costco blocks automated sign-in, so you sign in on costco.com in your own browser and
-      give the add-on its sign-in token. It renews itself while imports run; if it ever expires you'll get a
-      notification.</p>
-      <ol class="muted">
-        <li>Drag this to your bookmarks bar: <a href="{e(BOOKMARKLET)}"><b>Pantry: copy Costco token</b></a></li>
-        <li>Sign in at <a href="https://www.costco.com" target="_blank" rel="noopener">costco.com</a>, then click the bookmark.</li>
-        <li>Paste here:</li>
-      </ol>
-      <form method="post" action="costco/connect" class="row">
-        <input name="token" type="password" autocomplete="off" placeholder="paste token" required style="flex:1;min-width:200px">
-        <button class="primary">Save</button>
-      </form></div>"""
-
+# ---- app ----------------------------------------------------------------------------
 
 def create_app(svc: PantryService) -> FastAPI:
     app = FastAPI(title="Pantry Agent", docs_url=None, redoc_url=None)
 
     def back(request: Request) -> RedirectResponse:
-        """Back to the panel's front page. Under HA ingress the app lives at
-        /api/hassio_ingress/<token>/, which HA passes as X-Ingress-Path; a relative
-        "./" would resolve against the form's URL (e.g. .../run/) instead."""
-        return RedirectResponse(request.headers.get("X-Ingress-Path", "").rstrip("/") + "/", status_code=303)
+        """Back to the tab the action came from (?next=), under HA ingress's prefix
+        (X-Ingress-Path). A relative URL would resolve against the form's URL instead."""
+        nxt = request.query_params.get("next", "")
+        nxt = nxt if nxt in NEXT_TABS else ""
+        return RedirectResponse(request.headers.get("X-Ingress-Path", "").rstrip("/") + "/" + nxt, status_code=303)
+
+    # ---- pages ----
 
     @app.get("/", response_class=HTMLResponse)
-    async def index() -> str:
-        items = svc.pantry()
+    async def meals_tab() -> str:
         today = date.today()
-        pending = svc.db.suggestions("pending")
-        accepted = svc.db.query("SELECT * FROM meal_suggestions WHERE status = 'accepted' ORDER BY date DESC LIMIT 10")
-        receipts = svc.db.query("SELECT r.store, r.purchased_at, r.source, COUNT(i.id) AS n FROM receipts r "
+        items = svc.pantry()
+        status_by_name = {i.name.lower(): i.status for i in items}
+        cards = "".join(_meal_card(svc, r, status_by_name, today) for r in
+                        sorted(svc.db.suggestions("pending"), key=lambda r: (r["date"], MEAL_ORDER.get(r["meal_type"], 9))))
+        body = f"""<div class="spread"><h2>This week</h2>
+            <form method="post" action="run/suggest?next="><button class="primary">✨ Suggest meals</button></form></div>
+          {await _week(svc, today)}
+          <h2 id="ideas">Ideas waiting for you</h2>
+          {f'<div class="meals">{cards}</div>' if cards else '<div class="card"><p class="muted">No ideas waiting. Suggest some, or they\'ll arrive at the usual time.</p></div>'}"""
+        return ui.layout("Pantry · Meals", "", body, _summary(svc, items, today))
+
+    @app.get("/pantry", response_class=HTMLResponse)
+    async def pantry_tab() -> str:
+        today = date.today()
+        items = [i for i in svc.pantry() if i.is_food]
+        groups = []
+        for key, label, icon in STORAGE:
+            mine = [i for i in items if i.storage == key]
+            if mine:
+                groups.append(f'<section class="group"><h2>{icon} {label} <span class="muted">({len(mine)})</span></h2>'
+                              f'<div class="items">{"".join(_pantry_item(i, today) for i in mine)}</div></section>')
+        filters = "".join(f'<button type="button" class="chip" data-f="{k}">{lbl}</button>' for k, lbl in
+                          [("all", "All"), ("use_soon", "Use soon"), ("fresh", "Fresh"),
+                           ("likely_out", "Probably gone"), ("expired", "Expired")])
+        body = f"""<div class="toolbar"><input id="q" type="search" placeholder="Search the pantry…" aria-label="Search">
+            <div class="row">{filters}</div></div>
+          {"".join(groups) or '<div class="card"><p class="muted">No purchases yet. They appear as receipts come in.</p></div>'}
+          <p id="none" class="muted" hidden>Nothing matches.</p>
+          <p class="muted" style="margin-top:20px">Expired items disappear {svc.s.drop_expired_after_days} days after they
+          expire (<code>drop_expired_after_days</code>); purchase history is kept for learning.</p>"""
+        return ui.layout("Pantry · Pantry", "pantry", body, _summary(svc, svc.pantry(), today), PANTRY_JS)
+
+    @app.get("/history", response_class=HTMLResponse)
+    async def history_tab() -> str:
+        today = date.today()
+        confirm = svc.db.meals_awaiting_outcome(before=today.isoformat())
+        confirm_html = "".join(
+            f"""<div class="card entry"><span>{MEAL_ICON.get(r["meal_type"], "")} <b><a href="recipes/{r['id']}">{e(r['name'])}</a></b>
+              <span class="muted">{e(ui.friendly_date(r['date'], today))} · {e(r['meal_type'])}</span></span>{_made_buttons(r['id'])}</div>"""
+            for r in confirm)
+        recent = svc.db.query("SELECT * FROM meal_suggestions WHERE status = 'accepted' ORDER BY date DESC LIMIT 20")
+        meals = "".join(
+            f"""<div class="card entry"><span>{MEAL_ICON.get(r["meal_type"], "")} <b><a href="recipes/{r['id']}">{e(r['name'])}</a></b>
+              <span class="muted">{e(ui.friendly_date(r['date'], today))}</span><br>{_made_badge(r, today)}</span>
+              {ui.stars(r['id'], r['rating'], 'history')}</div>""" for r in recent)
+        receipts = svc.db.query("SELECT r.store, r.purchased_at, r.source, COUNT(i.id) AS n, r.total FROM receipts r "
                                 "LEFT JOIN purchase_items i ON i.receipt_id = r.id GROUP BY r.id "
-                                "ORDER BY r.purchased_at DESC LIMIT 8")
+                                "ORDER BY r.purchased_at DESC LIMIT 12")
+        rec = "".join(
+            f"""<div class="card entry"><span>{_store_chip(r['store'])} <b>{e(ui.friendly_date(r['purchased_at'], today))}</b>
+              <span class="muted">{r['n']} item{'s' if r['n'] != 1 else ''}{f" · ${r['total']:.2f}" if r['total'] else ""}</span></span>
+              <span class="muted">{e(r['source'].replace('email:', 'email · ').replace('_api', '').replace('scan', 'scanned'))}</span></div>"""
+            for r in receipts)
+        body = ((f'<h2 id="confirm">Did you make these?</h2><div class="list">{confirm_html}</div>' if confirm_html else "")
+                + f'<h2>Recent meals</h2><div class="list">{meals or "<p class=muted>Accepted meals show up here.</p>"}</div>'
+                + f'<h2>Recent receipts</h2><div class="list">{rec or "<p class=muted>None yet.</p>"}</div>')
+        return ui.layout("Pantry · History", "history", body, _summary(svc, svc.pantry(), today))
 
-        ideas = "".join(
-            f"""<div class="card"><b>{e(r['date'])} · {e(r['meal_type'])}: {e(r['name'])}</b>
-            {_idea_summary(svc, r)}
-            <div class="row" style="margin-top:6px">
-            <a href="recipes/{r['id']}"><button type="button">Recipe</button></a>
-            <form method="post" action="suggestions/{r['id']}/accept"><button class="primary">Add to Beacon</button></form>
-            <form method="post" action="suggestions/{r['id']}/reject"><button>Not this</button></form></div></div>"""
-            for r in pending) or '<p class="muted">No ideas waiting.</p>'
-
-        rate = "".join(
-            f"""<tr><td>{e(r['date'])}</td><td><a href="recipes/{r['id']}">{e(r['name'])}</a></td><td>{_made_cell(r, today)}</td><td>
-            <form method="post" action="suggestions/{r['id']}/rate" class="row">
-            {''.join(f'<button name="rating" value="{n}" {"class=primary" if r["rating"] == n else ""}>{n}</button>' for n in range(1, 6))}
-            </form></td></tr>""" for r in accepted)
-
-        rows = "".join(
-            f"""<tr><td>{e(i.name)}</td><td class="{i.status}">{i.status.replace('_', ' ')}</td>
-            <td>{(i.gone_on - today).days:+d}d</td><td class="muted">{e(i.storage)} · {e(i.usual_store)} · ×{i.purchase_count}</td>
-            <td class="row">
-            <form method="post" action="products/{i.product_id}/adjust"><button name="kind" value="used_up">Used up</button></form>
-            <form method="post" action="products/{i.product_id}/adjust"><button name="kind" value="still_have">Still have</button></form>
-            </td></tr>""" for i in items if i.is_food)
-
+    @app.get("/settings", response_class=HTMLResponse)
+    async def settings_tab() -> str:
+        today = date.today()
+        alerts = "".join(f'<div class="card" style="border-color:var(--bad)">⚠️ {e(a)}</div>' for a in svc.alerts())
+        accounts = "".join(
+            f'<div class="spread"><span><b>{e(a.name)}</b> <span class="muted">{e(", ".join(a.stores))}</span></span>'
+            f'<span class="muted">checked through {e(svc.db.get_state("email_since:" + a.name) or "never")}</span></div>'
+            for a in svc.s.email_accounts) or '<p class="muted">No email accounts configured.</p>'
         conns = svc.oauth.connections() if svc.oauth else []
-        connected = "".join(
-            f"""<tr><td>{e(c['person'])}</td><td>{e(c['client_name'])}</td>
-            <td class="muted">since {datetime.fromtimestamp(c['since']).strftime('%b %d')}</td><td>
-            <form method="post" action="connections/disconnect"><input type="hidden" name="client_id" value="{e(c['client_id'])}">
-            <input type="hidden" name="person" value="{e(c['person'])}"><button>Disconnect</button></form></td></tr>"""
+        people = "".join(
+            f"""<div class="spread"><span><b>{e(c['person'])}</b> <span class="muted">{e(c['client_name'])} · since
+              {datetime.fromtimestamp(c['since']).strftime('%b %d')}</span></span>
+              <form method="post" action="connections/disconnect?next=settings"><input type="hidden" name="client_id" value="{e(c['client_id'])}">
+              <input type="hidden" name="person" value="{e(c['person'])}"><button class="small ghost">Disconnect</button></form></div>"""
             for c in conns)
-        if not svc.oauth:
-            connected_html = '<p class="muted">Claude connector is off (mcp.enabled).</p>'
+        if svc.oauth:
+            claude = people or (f'<p class="muted">Nobody connected yet. In Claude, add a custom connector: '
+                                f'<code>{e(svc.s.mcp.public_url.rstrip("/"))}/mcp</code></p>')
+        elif not svc.s.mcp.enabled:
+            claude = '<p class="muted">Claude connector is off (<code>mcp.enabled</code>).</p>'
         else:
-            connected_html = (f'<div class="card scroll"><table>{connected}</table></div>' if conns else
-                              f'<p class="muted">Nobody connected yet. In Claude, add a custom connector: '
-                              f'{e(svc.s.mcp.public_url.rstrip("/"))}/mcp</p>')
+            claude = ('<p><span class="expired">●</span> The connector is enabled but not running. Check '
+                      '<code>mcp.public_url</code> and <code>mcp.ha_public_url</code> (both https) and the add-on log.</p>')
+        notify = {"all": "all notifications", "alerts_only": "alerts only (Claude handles meals)",
+                  "off": "off"}[svc.s.ha_notifications]
+        body = f"""{alerts}
+          <h2>Receipts</h2><div class="card stack">
+            <form method="post" action="receipts?next=settings" enctype="multipart/form-data" class="row">
+              <input type="file" name="file" accept="image/*,application/pdf" capture="environment" required>
+              <button class="primary">Upload receipt</button></form>
+            <p class="muted">Photo or PDF of any store receipt. Files dropped in {e(svc.s.receipts_dir)} are read too.</p></div>
+          <h2>Email</h2><div class="card stack">{accounts}
+            <form method="post" action="run/email?next=settings"><button class="small">Check email now</button></form></div>
+          <h2>Costco</h2>{_costco_card(svc)}
+          <h2>Claude</h2><div class="card stack">{claude}</div>
+          <h2>How it behaves</h2><div class="card stack muted">
+            <p>Phone notifications: <b>{e(notify)}</b> (<code>ha_notifications</code>)</p>
+            <p>New meal ideas daily at {e(svc.s.suggest_at)} for the next {svc.s.plan_days_ahead} days
+              ({e(", ".join(svc.s.meal_types))}); "did you make it?" at {e(svc.s.meal_followup_at)}.</p>
+            <p>Expired items are hidden after {svc.s.drop_expired_after_days} days.</p></div>"""
+        return ui.layout("Pantry · Settings", "settings", body, _summary(svc, svc.pantry(), today))
 
-        costco_html = _costco_section(svc)
+    @app.get("/recipes/{sid}", response_class=HTMLResponse)
+    async def recipe(sid: int):
+        page = _recipe_page(svc, sid)
+        return HTMLResponse(page) if page else HTMLResponse(ui.bare_page("Not found", "<p>No such meal.</p>"), 404)
 
-        recent = "".join(f"<li>{e(r['purchased_at'])} · {e(r['store'])} · {r['n']} items "
-                         f"<span class='muted'>({e(r['source'])})</span></li>" for r in receipts)
+    # ---- actions ----
 
-        return f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>Pantry</title><style>{CSS}</style></head><body><main>
-        <h1>Pantry</h1>
-        <div class="row">
-          <form method="post" action="run/suggest"><button class="primary">Suggest meals now</button></form>
-          <form method="post" action="run/email"><button>Check email</button></form>
-          <form method="post" action="run/costco"><button>Check costco.com</button></form>
-        </div>
-        <h2>Meal ideas</h2>{ideas}
-        <h2>Scan a receipt</h2>
-        <div class="card"><form method="post" action="receipts" enctype="multipart/form-data" class="row">
-          <input type="file" name="file" accept="image/*,application/pdf" capture="environment" required>
-          <button class="primary">Upload</button></form>
-          <p class="muted">Photo or PDF of any store receipt. Files dropped in {e(svc.s.receipts_dir)} are read too.</p></div>
-        <h2>In the house (estimated)</h2>
-        <p class="muted">Expired items disappear from this list {svc.s.drop_expired_after_days} days after they
-        expire (option <code>drop_expired_after_days</code>). Purchase history is kept for learning.</p>
-        <div class="card scroll"><table><tr><th>Item</th><th>Status</th><th>Gone in</th><th>Kept · store · bought</th><th></th></tr>
-        {rows or '<tr><td colspan=5 class="muted">No purchases yet.</td></tr>'}</table></div>
-        <h2>How were these?</h2><div class="card scroll"><table>{rate or '<tr><td class="muted">Rate accepted meals here to teach it what you like.</td></tr>'}</table></div>
-        <h2>Costco</h2>{costco_html}
-        <h2>Connected Claude apps</h2>{connected_html}
-        <h2>Recent receipts</h2><ul>{recent or '<li class="muted">None yet.</li>'}</ul>
-        </main></body></html>"""
+    @app.post("/recipes/{sid}/write")
+    async def write_recipe(request: Request, sid: int):
+        try:
+            await svc.ensure_recipe(sid)
+        except Exception:
+            log.exception("writing the recipe for meal %s failed", sid)
+        prefix = request.headers.get("X-Ingress-Path", "").rstrip("/")
+        return RedirectResponse(f"{prefix}/recipes/{sid}", status_code=303)
 
     @app.post("/suggestions/{sid}/accept")
     async def accept(request: Request, sid: int):
@@ -234,20 +413,6 @@ def create_app(svc: PantryService) -> FastAPI:
         svc.db.rate_suggestion(sid, max(1, min(5, rating)))
         return back(request)
 
-    @app.get("/recipes/{sid}", response_class=HTMLResponse)
-    async def recipe(sid: int):
-        page = _recipe_page(svc, sid)
-        return HTMLResponse(page) if page else HTMLResponse(_page("Not found", "<p>No such meal.</p>"), 404)
-
-    @app.post("/recipes/{sid}/write")
-    async def write_recipe(request: Request, sid: int):
-        try:
-            await svc.ensure_recipe(sid)
-        except Exception:
-            log.exception("writing the recipe for meal %s failed", sid)
-        prefix = request.headers.get("X-Ingress-Path", "").rstrip("/")
-        return RedirectResponse(f"{prefix}/recipes/{sid}", status_code=303)
-
     @app.post("/meals/{sid}/made")
     async def meal_made(request: Request, sid: int, made: int = Form(...)):
         await svc.report_meal(sid, bool(made), by="panel")
@@ -258,6 +423,12 @@ def create_app(svc: PantryService) -> FastAPI:
         if kind in ("used_up", "tossed", "still_have"):
             svc.db.add_adjustment(pid, kind)
             await svc.publish_sensors()
+        return back(request)
+
+    @app.post("/products/{pid}/quantity")
+    async def quantity(request: Request, pid: int, quantity: float = Form(...)):
+        svc.db.set_quantity(pid, max(0.0, min(quantity, 999.0)), note="panel")
+        await svc.publish_sensors()
         return back(request)
 
     @app.post("/costco/connect")
@@ -294,12 +465,11 @@ def create_app(svc: PantryService) -> FastAPI:
             _background(svc, job, jobs[job])
         return back(request)
 
+    # ---- JSON ----
+
     @app.get("/api/pantry")
     async def api_pantry():
-        return JSONResponse([{**i.__dict__, "last_purchased": i.last_purchased.isoformat(),
-                              "spoils_on": i.spoils_on.isoformat(),
-                              "runs_out_on": i.runs_out_on.isoformat() if i.runs_out_on else None}
-                             for i in svc.pantry()])
+        return JSONResponse(json.loads(json.dumps([i.__dict__ for i in svc.pantry()], default=str)))
 
     @app.get("/api/shopping")
     async def api_shopping():
