@@ -1,5 +1,5 @@
 name: Pantry Agent
-version: "0.2.4"
+version: "0.3.0"
 slug: pantry_agent
 description: >-
   Pulls grocery history from Walmart, Costco and Aldi (email, costco.com and
@@ -28,8 +28,6 @@ options:
   email_lookback_days: 180
   costco:
     enabled: false
-    username: ""
-    password: ""
     lookback_days: 180
     run_at: "04:17"
   receipts_dir: /share/pantry_agent/receipts
@@ -72,10 +70,11 @@ schema:
   email_lookback_days: int(1,)
   costco:
     enabled: bool
-    username: str
-    password: password
     lookback_days: int(1,)
     run_at: match(^\d{2}:\d{2}$)
+    policy: "str?"
+    username: "str?"  # used by the old browser scraper (removed in 0.3.0); ignored
+    password: "password?"  # used by the old browser scraper (removed in 0.3.0); ignored
   receipts_dir: str
   beacon_url: url
   grocy:

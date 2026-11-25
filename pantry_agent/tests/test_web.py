@@ -15,7 +15,7 @@ INGRESS = "/api/hassio_ingress/AbC123"
 async def test_every_button_returns_to_the_panel(svc, monkeypatch):  # noqa: F811
     async def nothing():
         return 0
-    for job in ("ingest_email", "ingest_costco_web", "ingest_scans", "suggest_meals"):
+    for job in ("ingest_email", "ingest_costco", "ingest_scans", "suggest_meals"):
         monkeypatch.setattr(svc, job, nothing)
     await svc.store_receipt("scan", receipt(["Baby Bella Mushrooms"]), "x")
     pid = svc.db.query("SELECT id FROM products")[0]["id"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -32,6 +33,8 @@ class PantryService:
         self.grocy = GrocyClient(settings.grocy.url, settings.grocy.api_key) if settings.grocy.enabled else None
         self._lock = asyncio.Lock()  # one ingest/plan job at a time
         self.oauth = None  # set when the MCP connector runs (see __main__.serve_mcp)
+        self._costco = None  # CostcoClient, created on first use
+        self.costco_pause = 1.0  # seconds between Costco API calls (be gentle)
 
     # ---- ingest -------------------------------------------------------------
 
@@ -113,27 +116,61 @@ class PantryService:
         log.info("email ingest: %d lines", added)
         return added
 
-    async def ingest_costco_web(self) -> int:
+    # ---- Costco (refresh token from the household's own browser) --------------
+
+    def costco_token(self):
+        from .sources.costco_api import CostcoToken
+        raw = self.db.get_state("costco_token")
+        return CostcoToken(**json.loads(raw)) if raw else None
+
+    def save_costco_token(self, token) -> None:
+        self.db.set_state("costco_token", json.dumps({"refresh_token": token.refresh_token, "policy": token.policy}))
+        self.db.set_state("costco_token_saved", datetime.now().isoformat(timespec="seconds"))
+
+    def connect_costco(self, pasted: str) -> str:
+        from .sources.costco_api import parse_pasted_token
+        token = parse_pasted_token(pasted, self.s.costco.policy)
+        self.save_costco_token(token)
+        self.db.set_state("costco_status", "connected; not checked yet")
+        if self._costco is not None:
+            self._costco._id_token = None  # the client re-reads the refresh token; drop the old session
+        return token.policy
+
+    def _costco_client(self):
+        from .sources.costco_api import CostcoClient
+        if self._costco is None:
+            self._costco = CostcoClient(load=self.costco_token, save=self.save_costco_token)
+        return self._costco
+
+    async def ingest_costco(self) -> int:
         if not self.s.costco.enabled:
             return 0
-        from .sources.costco_web import (CostcoLoginFailed, CostcoNeedsVerification, CostcoScrapeFailed,
-                                         fetch_warehouse_receipts)
+        from .sources.costco_api import CostcoNotConnected, CostcoTokenExpired, fetch_warehouse_receipts
         try:
             receipts = await fetch_warehouse_receipts(
-                self.s.costco.username, self.s.costco.password, self.s.data_dir / "costco-profile",
-                self.s.costco.lookback_days, already_have=lambda barcode: self.db.has_receipt("costco", barcode))
-        except CostcoNeedsVerification:
-            await self._notify_all("Costco sign-in needs you",
-                                   "costco.com asked for a verification code, so receipts weren't imported.")
+                self._costco_client(), self.s.costco.lookback_days, pause=self.costco_pause,
+                already_have=lambda barcode: self.db.has_receipt("costco", barcode))
+        except CostcoNotConnected as e:
+            log.info("costco: %s", e)
+            self.db.set_state("costco_status", "not connected")
             return 0
-        except (CostcoLoginFailed, CostcoScrapeFailed) as e:
-            log.error("costco.com: %s (diagnostics logged above; screenshot in the Pantry panel)", e)
+        except CostcoTokenExpired as e:
+            log.error("costco: %s", e)
+            if self.db.get_state("costco_status", "") != "sign-in expired":
+                await self._notify_all("Costco sign-in expired",
+                                       "Sign in on costco.com, click the Pantry Costco bookmarklet, and paste "
+                                       "the token in the Pantry panel.")
+            self.db.set_state("costco_status", "sign-in expired")
+            return 0
+        except Exception as e:
+            log.exception("costco: import failed")
+            self.db.set_state("costco_status", f"error: {e}"[:200])
             return 0
         added = 0
         for r in receipts:
-            if r.order_id and self.db.has_receipt("costco", r.order_id):
-                continue
-            added += await self.store_receipt("costco_web", r, fallback_id=f"costco-{r.purchased_at}") or 0
+            added += await self.store_receipt("costco_api", r, fallback_id=f"costco-{r.purchased_at}") or 0
+        self.db.set_state("costco_status", f"ok; {len(receipts)} new receipts at "
+                                           f"{datetime.now().strftime('%b %d %H:%M')}")
         return added
 
     async def ingest_scans(self) -> int:

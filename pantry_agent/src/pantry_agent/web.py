@@ -45,6 +45,30 @@ def _background(svc: PantryService, name: str, fn) -> None:
     asyncio.create_task(run())
 
 
+def _costco_section(svc: PantryService) -> str:
+    from .sources.costco_api import BOOKMARKLET
+
+    if not svc.s.costco.enabled:
+        return '<p class="muted">Costco import is off (costco.enabled in the add-on options).</p>'
+    status = svc.db.get_state("costco_status") or ("connected" if svc.costco_token() else "not connected")
+    saved = svc.db.get_state("costco_token_saved")
+    since = f" &middot; token saved {e(saved[:10])}" if saved else ""
+    return f"""<div class="card">
+      <p>Status: <b>{e(status)}</b>{since}</p>
+      <p class="muted">Costco blocks automated sign-in, so you sign in on costco.com in your own browser and
+      give the add-on its sign-in token. It renews itself while imports run; if it ever expires you'll get a
+      notification.</p>
+      <ol class="muted">
+        <li>Drag this to your bookmarks bar: <a href="{e(BOOKMARKLET)}"><b>Pantry: copy Costco token</b></a></li>
+        <li>Sign in at <a href="https://www.costco.com" target="_blank" rel="noopener">costco.com</a>, then click the bookmark.</li>
+        <li>Paste here:</li>
+      </ol>
+      <form method="post" action="costco/connect" class="row">
+        <input name="token" type="password" autocomplete="off" placeholder="paste token" required style="flex:1;min-width:200px">
+        <button class="primary">Save</button>
+      </form></div>"""
+
+
 def create_app(svc: PantryService) -> FastAPI:
     app = FastAPI(title="Pantry Agent", docs_url=None, redoc_url=None)
 
@@ -99,6 +123,8 @@ def create_app(svc: PantryService) -> FastAPI:
                               f'<p class="muted">Nobody connected yet. In Claude, add a custom connector: '
                               f'{e(svc.s.mcp.public_url.rstrip("/"))}/mcp</p>')
 
+        costco_html = _costco_section(svc)
+
         recent = "".join(f"<li>{e(r['purchased_at'])} · {e(r['store'])} · {r['n']} items "
                          f"<span class='muted'>({e(r['source'])})</span></li>" for r in receipts)
 
@@ -109,7 +135,6 @@ def create_app(svc: PantryService) -> FastAPI:
           <form method="post" action="run/suggest"><button class="primary">Suggest meals now</button></form>
           <form method="post" action="run/email"><button>Check email</button></form>
           <form method="post" action="run/costco"><button>Check costco.com</button></form>
-          <a href="costco-debug" class="muted">Costco diagnostics</a>
         </div>
         <h2>Meal ideas</h2>{ideas}
         <h2>Scan a receipt</h2>
@@ -121,6 +146,7 @@ def create_app(svc: PantryService) -> FastAPI:
         <div class="card scroll"><table><tr><th>Item</th><th>Status</th><th>Gone in</th><th>Kept · store · bought</th><th></th></tr>
         {rows or '<tr><td colspan=5 class="muted">No purchases yet.</td></tr>'}</table></div>
         <h2>How were these?</h2><div class="card scroll"><table>{rate or '<tr><td class="muted">Rate accepted meals here to teach it what you like.</td></tr>'}</table></div>
+        <h2>Costco</h2>{costco_html}
         <h2>Connected Claude apps</h2>{connected_html}
         <h2>Recent receipts</h2><ul>{recent or '<li class="muted">None yet.</li>'}</ul>
         </main></body></html>"""
@@ -147,6 +173,16 @@ def create_app(svc: PantryService) -> FastAPI:
             await svc.publish_sensors()
         return back(request)
 
+    @app.post("/costco/connect")
+    async def costco_connect(request: Request, token: str = Form(...)):
+        try:
+            svc.connect_costco(token)
+        except ValueError as err:
+            svc.db.set_state("costco_status", f"not saved: {err}")
+            return back(request)
+        _background(svc, "costco", svc.ingest_costco)  # try it right away
+        return back(request)
+
     @app.post("/connections/disconnect")
     async def disconnect(request: Request, client_id: str = Form(...), person: str = Form(...)):
         if svc.oauth:
@@ -163,38 +199,13 @@ def create_app(svc: PantryService) -> FastAPI:
         return back(request)
 
     jobs = {"suggest": lambda: svc.suggest_meals(), "email": lambda: svc.ingest_email(),
-            "costco": lambda: svc.ingest_costco_web(), "scans": lambda: svc.ingest_scans()}
+            "costco": lambda: svc.ingest_costco(), "scans": lambda: svc.ingest_scans()}
 
     @app.post("/run/{job}")
     async def run(request: Request, job: str):
         if job in jobs:
             _background(svc, job, jobs[job])
         return back(request)
-
-    debug_dir = svc.s.data_dir / "costco-debug"
-
-    @app.get("/costco-debug", response_class=HTMLResponse)
-    async def costco_debug() -> str:
-        f = debug_dir / "latest.json"
-        if not f.exists():
-            body = '<p class="muted">No Costco failures recorded.</p>'
-        else:
-            when = datetime.fromtimestamp(f.stat().st_mtime).strftime("%b %d %H:%M")
-            body = (f'<p class="muted">Last failure: {when}. Fields, messages and page text are what the '
-                    f'scraper saw; typed values, cookies and tokens are never recorded.</p>'
-                    f'<div class="card scroll"><pre>{e(f.read_text())}</pre></div>'
-                    + ('<h2>Screenshot</h2><img src="costco-debug.png" style="max-width:100%;border:1px solid var(--line)">'
-                       if (debug_dir / "latest.png").exists() else ""))
-        return (f'<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" '
-                f'content="width=device-width,initial-scale=1"><title>Costco diagnostics</title>'
-                f'<style>{CSS}</style></head><body><main><p><a href="./">&larr; Pantry</a></p>'
-                f'<h1>Costco diagnostics</h1>{body}</main></body></html>')
-
-    @app.get("/costco-debug.png")
-    async def costco_debug_png():
-        from fastapi.responses import FileResponse, Response
-        f = debug_dir / "latest.png"
-        return FileResponse(f, media_type="image/png") if f.exists() else Response(status_code=404)
 
     @app.get("/api/pantry")
     async def api_pantry():

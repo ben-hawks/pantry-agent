@@ -23,10 +23,12 @@ class EmailAccount(BaseModel):
 
 class CostcoOptions(BaseModel):
     enabled: bool = False
-    username: str = ""
-    password: str = ""
     lookback_days: int = 180
     run_at: str = "04:17"
+    policy: str = "b2c_1a_sso_wcs_signup_signin_221"  # Costco's sign-in policy; the bookmarklet detects it
+    # username/password were used by the old browser scraper (removed in 0.3.0); ignored.
+    username: str = ""
+    password: str = ""
 
 
 class GrocyOptions(BaseModel):

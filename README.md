@@ -9,7 +9,7 @@ A Home Assistant add-on that does four things:
 
 ```
  Gmail (IMAP) ─┐                         ┌─> Beacon meal plan + recipes (/beacon-data API)
- costco.com ───┼─> Claude: extract ──> SQLite ──> inventory ──> Claude: meal ideas ─┤
+ Costco API ───┼─> Claude: extract ──> SQLite ──> inventory ──> Claude: meal ideas ─┤
  receipt scans ┘   + normalize        history    estimate                          ├─> HA notifications (Add / Not this)
                    + shelf life       votes,     (spoilage +                       ├─> HA sensors: use soon / restock
                                       feedback   consumption)                      ├─> MCP connector ─> each person's Claude / Claude Duet
@@ -22,7 +22,7 @@ A Home Assistant add-on that does four things:
 |---|---|
 | `sources/imap_mail.py` | Searches each mailbox with Gmail search syntax for Walmart, Costco.com and ALDI (Instacart) order emails. The last email for an order wins, so substitutions and refunds are reflected, unless it lists far fewer items (for example a "+40 items" teaser). |
 | `sources/email_html.py` | Converts ~140 KB of retailer HTML to ~5 KB of text. Image alt text is kept (Walmart shows items as images), and the order JSON Costco embeds in a comment is kept too. |
-| `sources/costco_web.py` | Signs in to costco.com with Playwright Chromium (persistent profile) and calls the receipts API the Orders page uses. In-warehouse trips never send email, so this is the only automatic way to get them. |
+| `sources/costco_api.py` | Costco warehouse receipts from Costco's order API, using a sign-in token from your own browser. In-warehouse trips never send email, so this is the only automatic way to get them. Approach adapted from [costco-mcp](https://github.com/thehesiod/costco-mcp) (MIT). |
 | `sources/receipt_scan.py` | Photos and PDFs uploaded in the Pantry panel or dropped into `/share/pantry_agent/receipts`, read with Claude vision. |
 | `llm.py` | Every Claude call: structured outputs, adaptive thinking, and server-side refusal fallback. Products are normalized once per store and raw name, then cached. |
 | `inventory.py` | Each purchase runs out at whichever comes first: spoilage (shelf life) or consumption (median gap between repeat purchases ÷ quantity). Household corrections ("used up", "still have") override the estimate. |
@@ -47,8 +47,15 @@ A Home Assistant add-on that does four things:
    On the first run it backfills `email_lookback_days` (180) of history.
 4. **Beacon:** `beacon_url` defaults to `http://bc015843-beacon:3000`, the internal hostname of your Beacon add-on. Settings → Add-ons → Beacon shows the hostname if it differs.
 5. **Notifications:** `notify_services` lists the `notify.*` services for your phones.
-6. **Costco (optional):** set `costco.enabled` and credentials. The first sign-in may ask for a verification code; you'll get a notification if it does.
-   The scraper signs in, takes the login headers from the site's own first API call, and then uses the same order API as the Orders page: it lists receipts in roughly 3-month windows, then fetches each new in-warehouse trip's lines by barcode (the "View receipt" call). Requests run inside the page, so Costco's Kasada bot protection adds its own one-time tokens, and receipts already imported aren't fetched again. If it fails, it prints diagnostics to the add-on log and shows them, with a screenshot, under **Costco diagnostics** in the Pantry panel. They include the page address without its query string, the form fields present (never what was typed), any error or verification messages, headings and a short text snippet, which API calls were seen, and the *names* of the browser-storage keys. Email addresses and long numbers are masked, and cookies and token values are never recorded.
+6. **Costco (optional):** set `costco.enabled`, then connect it from the Pantry panel's **Costco** section.
+   Costco's sign-in page blocks automated logins, so you sign in on costco.com in your own browser and hand the add-on the long-lived sign-in (refresh) token:
+   1. Drag **Pantry: copy Costco token** from the Pantry panel to your bookmarks bar.
+   2. Sign in at costco.com (tick *Keep me signed in*), then click the bookmark. It copies the token to your clipboard; nothing leaves your browser.
+   3. Paste it into the Costco box in the Pantry panel and press **Save**. An import starts right away.
+
+   The add-on swaps that token for short-lived sign-in tokens at Costco's sign-in service, saves the replacement token Costco issues each time, and reads receipts from the same order API the Orders page uses: receipts listed in roughly 3-month windows, then each new in-warehouse trip's lines (the "View receipt" call). Requests use Chrome's TLS fingerprint (`curl_cffi`), because Costco's edge drops connections that don't look like a browser. If the token ever expires (Costco allows about 90 days without use), you get a notification and repeat steps 2–3.
+
+   The token can read your Costco account's order history. It's stored only in the add-on's private database (`/data`), never in the add-on options or logs. This uses Costco's undocumented internal API, which may change or be blocked, and its use may conflict with Costco's terms; costco-mcp's README discusses the same trade-off.
 7. **Grocy (optional):** not needed, because Beacon has its own meal planner. If you install Grocy later, enable `grocy` to mirror stock into it, and see the grocy-mcp section below.
 
 ## Claude Duet: both of you deciding together
@@ -137,7 +144,7 @@ To run locally against a real HA instance, use `PANTRY_OPTIONS=./options.json PA
 | Connector OAuth (registration, HA sign-in, tokens, refresh rotation, revoke, two-person voting) | End-to-end over real HTTP, through the gateway, with a fake HA login |
 | Gateway integration and HA login hand-off | Loaded into a real Home Assistant 2026.2: routing, token pass-through, no clash with HA's own OAuth metadata, `auth/current_user` and token revocation |
 | ALDI email parsing | Checked against a real ALDI receipt email (handles Refund / Replaced sections) |
-| Claude extraction prompts | Not yet run against the live API |
+| Claude extraction prompts | Running in production on Walmart order emails |
 | Walmart email item lists | Unverified whether confirmation emails list every item; partial-email guard in place |
-| costco.com scraper | Built from a recorded real session; tested in Chromium against a fake costco.com that mirrors it (B2C sign-in, separate API origin with Costco's CORS allow-list, Kasada-style one-time tokens, list-then-detail receipts, 3-month windows); not yet confirmed on the live site |
-| Add-on image build on aarch64 | Not yet built |
+| Costco import | Built from a recorded real session and costco-mcp's working client; tested against a local fake of Costco's token endpoint and order API (token rotation, expiry, 401 recovery, list-then-detail receipts, 3-month windows), and the bookmarklet in real Chromium; not yet confirmed against costco.com |
+| Add-on image build on aarch64 | Builds and runs on a Home Assistant Yellow; 0.3.0 drops Chromium, so the image is much smaller |

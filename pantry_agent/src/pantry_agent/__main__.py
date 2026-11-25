@@ -74,7 +74,7 @@ async def main() -> None:
     if settings.mcp.enabled:
         tasks.append(serve_mcp(svc))
     if settings.costco.enabled:
-        tasks.append(daily(svc, "costco", settings.costco.run_at, svc.ingest_costco_web))
+        tasks.append(daily(svc, "costco", settings.costco.run_at, svc.ingest_costco))
     await asyncio.gather(*tasks)
 
 

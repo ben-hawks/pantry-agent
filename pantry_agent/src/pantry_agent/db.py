@@ -18,7 +18,7 @@ from .models import ExtractedReceipt, MealIdea, NormalizedProduct
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS receipts (
     id INTEGER PRIMARY KEY,
-    source TEXT NOT NULL,            -- email:<account> | costco_web | scan
+    source TEXT NOT NULL,            -- email:<account> | costco_api | scan
     store TEXT NOT NULL,
     external_id TEXT NOT NULL,       -- order id, or a hash for scans without one
     purchased_at TEXT NOT NULL,      -- YYYY-MM-DD

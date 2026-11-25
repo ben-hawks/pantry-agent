@@ -24,10 +24,12 @@ class FakeClaude:
             "Baby Bella Mushrooms": ("baby bella mushrooms", "produce", "fridge", 5),
             "Paper Towels 6pk": ("paper towels", "household", "pantry", 30),
         }
+        def row(n):
+            return table.get(n, (n.lower(), "other", "fridge", 7))
         return NormalizedBatch(products=[
-            NormalizedProduct(raw_name=n, canonical_name=table[n][0], category=table[n][1],
-                              is_food=table[n][1] != "household", storage=table[n][2],
-                              shelf_life_days=table[n][3], opened_shelf_life_days=None, servings_per_unit=None)
+            NormalizedProduct(raw_name=n, canonical_name=row(n)[0], category=row(n)[1],
+                              is_food=row(n)[1] != "household", storage=row(n)[2],
+                              shelf_life_days=row(n)[3], opened_shelf_life_days=None, servings_per_unit=None)
             for n in raw_names])
 
     def suggest_meals(self, *, pantry, preferences, recent_meals, slots, household_notes):

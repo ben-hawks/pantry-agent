@@ -15,7 +15,7 @@ dependencies = [
   "fastapi>=0.110",
   "uvicorn>=0.29",
   "python-multipart>=0.0.9",
-  "playwright>=1.44",
+  "curl_cffi>=0.7",
   "mcp>=2.3,<3",
 ]
 
