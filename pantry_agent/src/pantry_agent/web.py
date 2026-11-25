@@ -12,7 +12,7 @@ import time
 from datetime import date, datetime
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, UploadFile
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from .service import PantryService
@@ -48,8 +48,11 @@ def _background(svc: PantryService, name: str, fn) -> None:
 def create_app(svc: PantryService) -> FastAPI:
     app = FastAPI(title="Pantry Agent", docs_url=None, redoc_url=None)
 
-    def back() -> RedirectResponse:
-        return RedirectResponse("./", status_code=303)
+    def back(request: Request) -> RedirectResponse:
+        """Back to the panel's front page. Under HA ingress the app lives at
+        /api/hassio_ingress/<token>/, which HA passes as X-Ingress-Path; a relative
+        "./" would resolve against the form's URL (e.g. .../run/) instead."""
+        return RedirectResponse(request.headers.get("X-Ingress-Path", "").rstrip("/") + "/", status_code=303)
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> str:
@@ -122,50 +125,50 @@ def create_app(svc: PantryService) -> FastAPI:
         </main></body></html>"""
 
     @app.post("/suggestions/{sid}/accept")
-    async def accept(sid: int):
+    async def accept(request: Request, sid: int):
         await svc.decide(sid, True)
-        return back()
+        return back(request)
 
     @app.post("/suggestions/{sid}/reject")
-    async def reject(sid: int):
+    async def reject(request: Request, sid: int):
         await svc.decide(sid, False)
-        return back()
+        return back(request)
 
     @app.post("/suggestions/{sid}/rate")
-    async def rate(sid: int, rating: int = Form(...)):
+    async def rate(request: Request, sid: int, rating: int = Form(...)):
         svc.db.rate_suggestion(sid, max(1, min(5, rating)))
-        return back()
+        return back(request)
 
     @app.post("/products/{pid}/adjust")
-    async def adjust(pid: int, kind: str = Form(...)):
+    async def adjust(request: Request, pid: int, kind: str = Form(...)):
         if kind in ("used_up", "tossed", "still_have"):
             svc.db.add_adjustment(pid, kind)
             await svc.publish_sensors()
-        return back()
+        return back(request)
 
     @app.post("/connections/disconnect")
-    async def disconnect(client_id: str = Form(...), person: str = Form(...)):
+    async def disconnect(request: Request, client_id: str = Form(...), person: str = Form(...)):
         if svc.oauth:
             svc.oauth.disconnect(client_id, person)
-        return back()
+        return back(request)
 
     @app.post("/receipts")
-    async def upload(file: UploadFile = File(...)):
+    async def upload(request: Request, file: UploadFile = File(...)):
         folder = Path(svc.s.receipts_dir)
         folder.mkdir(parents=True, exist_ok=True)
         name = f"{int(time.time())}-{Path(file.filename or 'receipt.jpg').name}"
         (folder / name).write_bytes(await file.read())
         _background(svc, "scans", svc.ingest_scans)
-        return back()
+        return back(request)
 
     jobs = {"suggest": lambda: svc.suggest_meals(), "email": lambda: svc.ingest_email(),
             "costco": lambda: svc.ingest_costco_web(), "scans": lambda: svc.ingest_scans()}
 
     @app.post("/run/{job}")
-    async def run(job: str):
+    async def run(request: Request, job: str):
         if job in jobs:
             _background(svc, job, jobs[job])
-        return back()
+        return back(request)
 
     @app.get("/api/pantry")
     async def api_pantry():
