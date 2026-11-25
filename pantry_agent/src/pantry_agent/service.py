@@ -89,7 +89,14 @@ class PantryService:
             key = f"email_since:{account.name}"
             since = date.fromisoformat(self.db.get_state(key) or
                                        (date.today() - timedelta(days=self.s.email_lookback_days)).isoformat())
-            msgs = await asyncio.to_thread(imap_mail.fetch_order_emails, account, since)
+            try:
+                msgs = await asyncio.to_thread(imap_mail.fetch_order_emails, account, since)
+            except imap_mail.EmailConfigError as e:
+                log.error("email account %r skipped: %s", account.name, e)
+                continue  # one bad account must not stop the others
+            except Exception:
+                log.exception("email account %r failed; will retry next run", account.name)
+                continue
             for m in msgs:
                 seen_key = f"email_seen:{m.message_id}"
                 if self.db.get_state(seen_key):
@@ -109,13 +116,17 @@ class PantryService:
     async def ingest_costco_web(self) -> int:
         if not self.s.costco.enabled:
             return 0
-        from .sources.costco_web import CostcoNeedsVerification, fetch_warehouse_receipts
+        from .sources.costco_web import (CostcoLoginFailed, CostcoNeedsVerification, CostcoScrapeFailed,
+                                         fetch_warehouse_receipts)
         try:
             receipts = await fetch_warehouse_receipts(self.s.costco.username, self.s.costco.password,
                                                       self.s.data_dir / "costco-profile", self.s.costco.lookback_days)
         except CostcoNeedsVerification:
             await self._notify_all("Costco sign-in needs you",
-                                   "costco.com asked for a verification code. Open the Pantry panel > Costco to finish.")
+                                   "costco.com asked for a verification code, so receipts weren't imported.")
+            return 0
+        except (CostcoLoginFailed, CostcoScrapeFailed) as e:
+            log.error("costco.com: %s (details in /data/costco-debug/latest.json)", e)
             return 0
         added = 0
         for r in receipts:

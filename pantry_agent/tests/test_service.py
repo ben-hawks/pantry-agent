@@ -111,3 +111,34 @@ async def test_filled_slots_are_skipped(svc):
     svc.s.meal_types = ["Lunch"]
     svc.s.plan_days_ahead = 1
     assert await svc.suggest_meals() == []
+
+
+def test_imap_host_validation():
+    from pantry_agent.config import EmailAccount
+    from pantry_agent.sources.imap_mail import EmailConfigError, imap_host_for
+
+    acct = lambda host: EmailAccount(name="meg", imap_host=host, username="m@example.com", password="x")
+    assert imap_host_for(acct("")) == "imap.gmail.com"
+    assert imap_host_for(acct(" imaps://imap.gmail.com:993/ ")) == "imap.gmail.com"
+    with pytest.raises(EmailConfigError, match="looks like an email address"):
+        imap_host_for(acct("meg@gmail.com"))
+
+
+async def test_one_bad_email_account_does_not_stop_the_others(svc, monkeypatch):
+    from pantry_agent.config import EmailAccount
+    from pantry_agent.sources import imap_mail
+
+    svc.s.email_accounts = [EmailAccount(name="bad", imap_host="nope.invalid", username="a", password="x"),
+                            EmailAccount(name="good", imap_host="imap.gmail.com", username="b", password="y")]
+    asked = []
+
+    def fake_fetch(account, since):
+        asked.append(account.name)
+        if account.name == "bad":
+            raise imap_mail.EmailConfigError("cannot reach IMAP server 'nope.invalid'")
+        return []
+
+    monkeypatch.setattr(imap_mail, "fetch_order_emails", fake_fetch)
+    assert await svc.ingest_email() == 0
+    assert asked == ["bad", "good"]
+    assert svc.db.get_state("email_since:good") and not svc.db.get_state("email_since:bad")

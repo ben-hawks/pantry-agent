@@ -35,6 +35,16 @@ button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}fo
 """
 
 
+def _background(svc: PantryService, name: str, fn) -> None:
+    """Run a job from a panel button; log failures instead of losing them."""
+    async def run():
+        try:
+            await svc.run_locked(name, fn)
+        except Exception:
+            log.exception("job %s (started from the panel) failed", name)
+    asyncio.create_task(run())
+
+
 def create_app(svc: PantryService) -> FastAPI:
     app = FastAPI(title="Pantry Agent", docs_url=None, redoc_url=None)
 
@@ -145,7 +155,7 @@ def create_app(svc: PantryService) -> FastAPI:
         folder.mkdir(parents=True, exist_ok=True)
         name = f"{int(time.time())}-{Path(file.filename or 'receipt.jpg').name}"
         (folder / name).write_bytes(await file.read())
-        asyncio.create_task(svc.run_locked("scans", svc.ingest_scans))
+        _background(svc, "scans", svc.ingest_scans)
         return back()
 
     jobs = {"suggest": lambda: svc.suggest_meals(), "email": lambda: svc.ingest_email(),
@@ -154,7 +164,7 @@ def create_app(svc: PantryService) -> FastAPI:
     @app.post("/run/{job}")
     async def run(job: str):
         if job in jobs:
-            asyncio.create_task(svc.run_locked(job, jobs[job]))
+            _background(svc, job, jobs[job])
         return back()
 
     @app.get("/api/pantry")

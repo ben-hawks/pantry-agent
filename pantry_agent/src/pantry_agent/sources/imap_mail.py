@@ -48,11 +48,32 @@ def _bodies(msg: email.message.EmailMessage) -> tuple[str | None, str | None]:
     return (html.get_content() if html else None, plain.get_content() if plain else None)
 
 
+class EmailConfigError(ValueError):
+    pass
+
+
+def imap_host_for(account: EmailAccount) -> str:
+    """The IMAP server to use, with the common config mistakes caught early."""
+    host = (account.imap_host or "").strip().removeprefix("imaps://").removeprefix("imap://").strip("/")
+    if not host:
+        return "imap.gmail.com"
+    if "@" in host:
+        raise EmailConfigError(f"imap_host for account {account.name!r} looks like an email address "
+                               f"({host!r}); it should be a server name such as imap.gmail.com")
+    return host.split(":")[0]
+
+
 def fetch_order_emails(account: EmailAccount, since: date) -> list[OrderEmail]:
     found: list[OrderEmail] = []
-    with imaplib.IMAP4_SSL(account.imap_host) as imap:
+    host = imap_host_for(account)
+    try:
+        imap_conn = imaplib.IMAP4_SSL(host, timeout=30)
+    except OSError as e:
+        raise EmailConfigError(f"cannot reach IMAP server {host!r} for account {account.name!r}: {e}. "
+                               "Check imap_host in the add-on options (Gmail: imap.gmail.com)") from None
+    with imap_conn as imap:
         imap.login(account.username, account.password)
-        imap.select('"[Gmail]/All Mail"' if "gmail" in account.imap_host else "INBOX", readonly=True)
+        imap.select('"[Gmail]/All Mail"' if "gmail" in host else "INBOX", readonly=True)
         for store in account.stores:
             query = f"{STORE_QUERIES[store]} after:{(since - timedelta(days=1)).strftime('%Y/%m/%d')}"
             typ, data = imap.uid("SEARCH", "X-GM-RAW", f'"{query.replace(chr(34), chr(92) + chr(34))}"')
