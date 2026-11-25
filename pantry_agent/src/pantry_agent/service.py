@@ -32,6 +32,8 @@ class PantryService:
         self.beacon = BeaconClient(settings.beacon_url)
         self.grocy = GrocyClient(settings.grocy.url, settings.grocy.api_key) if settings.grocy.enabled else None
         self._lock = asyncio.Lock()  # one ingest/plan job at a time
+        self.jobs: dict[str, str] = {}  # name -> 'waiting' | 'running', for the panel's busy buttons
+        self.job_errors: dict[str, str] = {}  # name -> why the last run failed
         self.oauth = None  # set when the MCP connector runs (see __main__.serve_mcp)
         self._costco = None  # CostcoClient, created on first use
         self.costco_pause = 1.0  # seconds between Costco API calls (be gentle)
@@ -505,12 +507,21 @@ class PantryService:
         return True
 
     async def run_locked(self, name: str, coro_fn):
-        async with self._lock:
-            log.info("job %s: start", name)
-            try:
-                return await coro_fn()
-            finally:
-                log.info("job %s: done", name)
+        self.jobs[name] = "waiting"
+        try:
+            async with self._lock:
+                self.jobs[name] = "running"
+                log.info("job %s: start", name)
+                try:
+                    result = await coro_fn()
+                except Exception as err:
+                    self.job_errors[name] = f"{type(err).__name__}: {err}"[:200]
+                    raise
+                self.job_errors.pop(name, None)
+                return result
+        finally:
+            self.jobs.pop(name, None)
+            log.info("job %s: done", name)
 
 
 def beacon_notes(idea: MealIdea) -> str:

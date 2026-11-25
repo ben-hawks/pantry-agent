@@ -34,7 +34,20 @@ def _background(svc: PantryService, name: str, fn) -> None:
             await svc.run_locked(name, fn)
         except Exception:
             log.exception("job %s (started from the panel) failed", name)
+    svc.jobs.setdefault(name, "waiting")  # so the page we redirect to already shows it as busy
     asyncio.create_task(run())
+
+
+def _job_button(svc: PantryService, job: str, label: str, busy: str, cls: str, nxt: str) -> str:
+    """A button that starts a background job. While the job runs it shows a spinner, and
+    the page reloads itself when the job finishes so the results appear (see BUSY_JS)."""
+    state = svc.jobs.get(job)
+    text = (busy if state == "running" else "Waiting for another job…") if state else label
+    err = svc.job_errors.get(job)
+    note = f'<span class="muted small-note">Last run failed: {e(err)}</span>' if err and not state else ""
+    return (f'<form method="post" action="run/{job}?next={nxt}" class="row" style="display:inline-flex">'
+            f'<button class="{cls}" data-job="{job}" data-busy="{e(busy)}"{" disabled aria-busy=\"true\"" if state else ""}>'
+            f'{e(text)}</button>{note}</form>')
 
 
 def _qty(x: float) -> str:
@@ -172,14 +185,26 @@ def _pantry_item(i: PantryItem, today: date) -> str:
 
 
 PANTRY_JS = """
-const items=[...document.querySelectorAll('.item')],chips=[...document.querySelectorAll('[data-f]')],q=document.getElementById('q');
+const chips=[...document.querySelectorAll('[data-f]')],q=document.getElementById('q');
 let f=new URLSearchParams(location.search).get('f')||'all';
-function apply(){const t=q.value.trim().toLowerCase();
+function apply(){const t=q.value.trim().toLowerCase(),items=[...document.querySelectorAll('#list .item')];
   items.forEach(i=>{i.hidden=!((f==='all'||i.dataset.status===f)&&(!t||i.dataset.name.includes(t)))});
-  document.querySelectorAll('.group').forEach(g=>{g.hidden=!g.querySelector('.item:not([hidden])')});
+  document.querySelectorAll('#list .group').forEach(g=>{g.hidden=!g.querySelector('.item:not([hidden])')});
   chips.forEach(c=>c.classList.toggle('on',c.dataset.f===f));
-  document.getElementById('none').hidden=items.some(i=>!i.hidden);}
+  document.getElementById('none').hidden=!items.length||items.some(i=>!i.hidden);}
 chips.forEach(c=>c.onclick=()=>{f=c.dataset.f;apply()});q.oninput=apply;apply();
+// Send the card buttons in the background and swap in the updated list, so the page
+// keeps its scroll position and filter. Without JS the forms still post normally.
+document.addEventListener('submit',async ev=>{const form=ev.target;
+  if(!form.closest('#list'))return;ev.preventDefault();
+  const fd=new FormData(form),b=ev.submitter;if(b&&b.name)fd.append(b.name,b.value);
+  form.querySelectorAll('button').forEach(x=>x.disabled=true);
+  try{const r=await fetch(form.action,{method:'POST',body:fd});if(!r.ok)throw new Error(r.status);
+    const doc=new DOMParser().parseFromString(await r.text(),'text/html');
+    for(const sel of ['#list','.summary']){const a=document.querySelector(sel),n=doc.querySelector(sel);if(a&&n)a.replaceWith(n);}
+    apply();
+  }catch(err){if(b&&b.name){const h=document.createElement('input');h.type='hidden';h.name=b.name;h.value=b.value;form.append(h);}form.submit();}
+});
 """
 
 
@@ -281,7 +306,7 @@ def _costco_card(svc: PantryService) -> str:
     dot = "fresh" if healthy else "expired"
     since = f" · token saved {e(saved[:10])}" if saved else ""
     return f"""<div class="card"><div class="spread"><span><span class="{dot}">●</span> <b>Costco</b> {e(status)}<span class="muted">{since}</span></span>
-      <form method="post" action="run/costco?next=settings"><button class="small">Check now</button></form></div>
+      {_job_button(svc, "costco", "Check now", "Checking Costco…", "small", "settings")}</div>
       <details {"" if healthy else "open"}><summary class="muted">{"Re-connect" if svc.costco_token() else "Connect"} Costco</summary>
       <p class="muted">Costco blocks automated sign-in, so you sign in on costco.com in your own browser and give the
       add-on its sign-in token. It renews itself while imports run.</p>
@@ -365,7 +390,7 @@ def create_app(svc: PantryService) -> FastAPI:
         cards = "".join(_meal_card(svc, r, status_by_name, today) for r in
                         sorted(svc.db.suggestions("pending"), key=lambda r: (r["date"], MEAL_ORDER.get(r["meal_type"], 9))))
         body = f"""<div class="spread"><h2>This week</h2>
-            <form method="post" action="run/suggest?next="><button class="primary">✨ Suggest meals</button></form></div>
+            {_job_button(svc, "suggest", "✨ Suggest meals", "Thinking up meals…", "primary", "")}</div>
           {await _week(svc, today)}
           <h2 id="ideas">Ideas waiting for you</h2>
           {f'<div class="meals">{cards}</div>' if cards else '<div class="card"><p class="muted">No ideas waiting. Suggest some, or they\'ll arrive at the usual time.</p></div>'}"""
@@ -387,7 +412,7 @@ def create_app(svc: PantryService) -> FastAPI:
         body = f"""<div class="toolbar"><input id="q" type="search" placeholder="Search the pantry…" aria-label="Search">
             <a class="btn primary" href="items/new">+ Add item</a>
             <div class="row">{filters}</div></div>
-          {"".join(groups) or '<div class="card"><p class="muted">No purchases yet. They appear as receipts come in.</p></div>'}
+          <div id="list">{"".join(groups) or '<div class="card"><p class="muted">No purchases yet. They appear as receipts come in.</p></div>'}</div>
           <p id="none" class="muted" hidden>Nothing matches.</p>
           <p class="muted" style="margin-top:20px">Expired items disappear {svc.s.drop_expired_after_days} days after they
           expire (<code>drop_expired_after_days</code>); purchase history is kept for learning.</p>"""
@@ -451,7 +476,7 @@ def create_app(svc: PantryService) -> FastAPI:
               <button class="primary">Upload receipt</button></form>
             <p class="muted">Photo or PDF of any store receipt. Files dropped in {e(svc.s.receipts_dir)} are read too.</p></div>
           <h2>Email</h2><div class="card stack">{accounts}
-            <form method="post" action="run/email?next=settings"><button class="small">Check email now</button></form></div>
+            {_job_button(svc, "email", "Check email now", "Checking email…", "small", "settings")}</div>
           <h2>Costco</h2>{_costco_card(svc)}
           <h2>Claude</h2><div class="card stack">{claude}</div>
           <h2>How it behaves</h2><div class="card stack muted">
@@ -591,6 +616,10 @@ def create_app(svc: PantryService) -> FastAPI:
         return back(request)
 
     # ---- JSON ----
+
+    @app.get("/api/jobs")
+    async def api_jobs():
+        return JSONResponse({"running": svc.jobs, "errors": svc.job_errors})
 
     @app.get("/api/pantry")
     async def api_pantry():

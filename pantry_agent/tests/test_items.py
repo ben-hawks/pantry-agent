@@ -135,3 +135,35 @@ async def test_duet_can_add_an_item(svc):  # noqa: F811
     assert res.structured_content["result"] == "added 12 × farm eggs"
     bad = await mcp.call_tool("add_pantry_item", {"name": "x", "storage": "garage"})
     assert "storage must be" in bad.structured_content["result"]
+
+
+async def test_job_buttons_show_progress_and_failures(svc):  # noqa: F811
+    import asyncio
+    gate = asyncio.Event()
+
+    async def slow():
+        await gate.wait()
+        raise RuntimeError("Claude is busy")
+    svc.suggest_meals = slow
+    async with panel(svc) as http:
+        assert 'data-job="suggest"' in (await http.get("/")).text
+        await http.post("/run/suggest?next=")
+        await asyncio.sleep(0)  # let the job start
+        page = (await http.get("/")).text
+        assert 'aria-busy="true"' in page and "Thinking up meals" in page
+        assert (await http.get("/api/jobs")).json()["running"] == {"suggest": "running"}
+        gate.set()
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if not svc.jobs:
+                break
+        page = (await http.get("/")).text
+        assert 'aria-busy="true"' not in page and "Last run failed: RuntimeError: Claude is busy" in page
+
+
+async def test_pantry_cards_live_in_the_swappable_list(svc):  # noqa: F811
+    svc.claude.normalize = lambda *a: (_ for _ in ()).throw(RuntimeError())
+    await svc.add_item("lemons", 3, storage="counter")
+    async with panel(svc) as http:
+        page = (await http.get("/pantry")).text
+    assert '<div id="list">' in page and "[hidden]{display:none!important}" in page

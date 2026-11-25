@@ -34,6 +34,13 @@ CSS = """
   --star:#f0b83c;--shadow:none;
 }}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
+button[aria-busy=true]{cursor:progress;opacity:.85}
+button[aria-busy=true]::before{content:"";display:inline-block;width:.9em;height:.9em;margin-right:8px;vertical-align:-1px;
+  border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){button[aria-busy=true]::before{animation-duration:2.4s}}
+.small-note{font-size:12px}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 main{max-width:980px;margin:0 auto;padding:0 16px 48px}
@@ -207,6 +214,19 @@ def summary_strip(pills: list[tuple[str, str, str, str]], base: str = "") -> str
         f'<a class="pill {cls}" href="{base}{href}">{emoji} {text}</a>' for href, emoji, text, cls in pills) + "</div>"
 
 
+BUSY_JS = """
+// Show a spinner on the button that was pressed until the next page loads. Disable it a
+// tick later: a button disabled during the submit event is left out of the form data.
+document.addEventListener('submit',ev=>{const b=ev.submitter;if(!b||ev.defaultPrevented)return;
+  b.setAttribute('aria-busy','true');if(b.dataset.busy)b.textContent=b.dataset.busy;setTimeout(()=>b.disabled=true);});
+// Background jobs (check email, check Costco, suggest meals): poll until they finish, then
+// reload so the new receipts or meal ideas show up.
+const jobs=[...document.querySelectorAll('button[data-job][aria-busy=true]')].map(b=>b.dataset.job);
+if(jobs.length){const poll=async()=>{try{const r=await(await fetch('api/jobs')).json();
+  if(!jobs.some(j=>j in r.running)){location.reload();return;}}catch(e){}setTimeout(poll,2000);};setTimeout(poll,2000);}
+"""
+
+
 def layout(title: str, active: str, body: str, summary: str = "", script: str = "", base: str = "") -> str:
     """`base` is "../" for pages one level down (items/5), so tab links still resolve."""
     tabs = "".join(f'<a href="{base + path if path else (base or "./")}" class="{"on" if path == active else ""}">{label}</a>'
@@ -216,7 +236,7 @@ def layout(title: str, active: str, body: str, summary: str = "", script: str = 
 <title>{e(title)}</title><style>{CSS}</style></head><body><main>
 <header class="top"><div class="brand"><span class="logo">\U0001F9FA</span><h1>Pantry</h1></div>
 <nav class="tabs">{tabs}</nav></header>
-{summary}{body}</main>{f"<script>{script}</script>" if script else ""}</body></html>"""
+{summary}{body}</main><script>{BUSY_JS}{script}</script></body></html>"""
 
 
 def bare_page(title: str, body: str, script: str = "") -> str:
@@ -224,4 +244,4 @@ def bare_page(title: str, body: str, script: str = "") -> str:
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{e(title)}</title><style>{CSS}</style></head><body><main>{body}</main>
-{f"<script>{script}</script>" if script else ""}</body></html>"""
+<script>{BUSY_JS}{script}</script></body></html>"""
