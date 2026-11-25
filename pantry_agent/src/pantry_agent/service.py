@@ -160,7 +160,7 @@ class PantryService:
             if self.db.get_state("costco_status", "") != "sign-in expired":
                 await self._notify_all("Costco sign-in expired",
                                        "Sign in on costco.com, click the Pantry Costco bookmarklet, and paste "
-                                       "the token in the Pantry panel.")
+                                       "the token in the Pantry panel.", kind="alert")
             self.db.set_state("costco_status", "sign-in expired")
             return 0
         except Exception as e:
@@ -367,12 +367,12 @@ class PantryService:
         if unknown:
             log.info("meal %s: no single pantry match for %s", sid, unknown)
         if by != "auto" and rating is None and row["rating"] is None:
-            await self._notify_all(f"How was {idea.name}?", "Your answer helps pick future meals.",
-                                   actions=[{"action": f"{ACTION_PREFIX}RATE5_{sid}", "title": "Loved it"},
-                                            {"action": f"{ACTION_PREFIX}RATE3_{sid}", "title": "It was OK"},
-                                            {"action": f"{ACTION_PREFIX}RATE1_{sid}", "title": "Not again"}],
-                                   tag=f"pantry-meal-{sid}")
-            self.db.set_meal_field(sid, rating_asked_at=self.now().isoformat(timespec="seconds"))
+            if await self._notify_all(f"How was {idea.name}?", "Your answer helps pick future meals.",
+                                      actions=[{"action": f"{ACTION_PREFIX}RATE5_{sid}", "title": "Loved it"},
+                                               {"action": f"{ACTION_PREFIX}RATE3_{sid}", "title": "It was OK"},
+                                               {"action": f"{ACTION_PREFIX}RATE1_{sid}", "title": "Not again"}],
+                                      tag=f"pantry-meal-{sid}"):
+                self.db.set_meal_field(sid, rating_asked_at=self.now().isoformat(timespec="seconds"))
         await self.publish_sensors()
         return "noted: made" + (f"; marked used: {', '.join(used)}" if used else "")
 
@@ -405,6 +405,17 @@ class PantryService:
                 log.info("meal %s: no answer, assuming it was made", row["id"])
                 await self.report_meal(row["id"], True, by="auto")
 
+    def alerts(self) -> list[str]:
+        """Problems that need a person to act, for each person's Claude to mention."""
+        out = []
+        status = self.db.get_state("costco_status") or ""
+        if self.s.costco.enabled and status == "sign-in expired":
+            out.append("Costco sign-in expired: sign in on costco.com, click the 'Pantry: copy Costco token' "
+                       "bookmark, and paste it in the Pantry panel's Costco section.")
+        elif self.s.costco.enabled and status.startswith("error"):
+            out.append(f"Costco import is failing ({status}); check the Pantry Agent add-on log.")
+        return out
+
     def meals_to_confirm(self) -> list[dict]:
         out = []
         for row in self.db.meals_awaiting_outcome(before=self.now().date().isoformat()):
@@ -424,12 +435,20 @@ class PantryService:
 
     # ---- helpers ------------------------------------------------------------
 
-    async def _notify_all(self, title: str, message: str, actions=None, tag=None) -> None:
+    async def _notify_all(self, title: str, message: str, actions=None, tag=None, kind: str = "meal") -> bool:
+        """Phone notifications through Home Assistant. `kind` is "meal" (ideas, did-you-make-it,
+        ratings: things each person's Claude can handle instead) or "alert" (needs a person to
+        act). The ha_notifications option decides which are sent. Returns whether it was sent."""
+        mode = self.s.ha_notifications
+        if mode == "off" or (mode == "alerts_only" and kind != "alert"):
+            log.info("notification not sent (ha_notifications=%s): %s", mode, title)
+            return False
         for svc in self.s.notify_services:
             try:
                 await self.ha.notify(svc, title, message, actions=actions, tag=tag)
             except Exception:
                 log.exception("notify.%s failed", svc)
+        return True
 
     async def run_locked(self, name: str, coro_fn):
         async with self._lock:

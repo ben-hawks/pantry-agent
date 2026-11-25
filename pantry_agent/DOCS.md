@@ -88,6 +88,18 @@ Claude Duet has no inbound API, but it reads the connectors on your Claude accou
 
 With `mcp.approval: all` (the default), a meal goes on Beacon once you both say yes, and is dropped if either of you declines. Use `any` for first-yes-wins.
 
+### Letting Claude handle it instead of phone notifications
+
+Set `ha_notifications` to choose what Pantry Agent sends to your phones through Home Assistant:
+
+| Value | Sends |
+|---|---|
+| `all` (default) | Meal ideas, "did you make it?", ratings, and alerts |
+| `alerts_only` | Only problems that need someone to act (today: Costco sign-in expired). Meal ideas, follow-ups and ratings are left to each person's Claude |
+| `off` | Nothing |
+
+Meals work the same either way: ideas still wait for votes, and an unanswered meal is still assumed made after `assume_meal_made_after_hours`. That gives your Claude a window to ask in chat. The connector's `alerts` tool lists the same problems an alert would, so with notifications `off` your Duet can still pass them on.
+
 ### How it's reached: your existing HA address
 
 No Traefik or port-forwarding changes are needed. The **Pantry Agent Gateway** integration (in `custom_components/`) adds these routes to Home Assistant's own web server and forwards them to the add-on over the internal network:

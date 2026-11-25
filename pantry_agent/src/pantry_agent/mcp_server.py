@@ -36,7 +36,10 @@ automatically once the household's approval rule is met.
 
 After a planned meal's day has passed, meals_to_confirm lists the ones nobody has reported on. Ask
 whether they made it (and how it was), then call report_meal; if they did, the pantry items it used
-up come off the pantry list. Unanswered meals are assumed made after a while."""
+up come off the pantry list. Unanswered meals are assumed made after a while.
+
+The household may have turned off Pantry Agent's phone notifications so you can handle this in chat.
+When you check in, also call alerts and tell your person about anything it returns."""
 
 
 def build_provider(svc: PantryService) -> PantryOAuthProvider:
@@ -117,6 +120,11 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         token = get_access_token()
         who = token.subject if token and token.subject else "claude"
         return await svc.report_meal(suggestion_id, made, by=who, rating=rating)
+
+    @mcp.tool(description="Problems with Pantry Agent that need someone to act (e.g. Costco sign-in expired). "
+                          "Empty when all is well.")
+    def alerts() -> list[str]:
+        return svc.alerts()
 
     @mcp.tool(description="Who this connector is signed in as.")
     def whoami() -> str:

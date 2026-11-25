@@ -93,6 +93,9 @@ class Settings(BaseModel):
     meal_types: list[MealType] = Field(default_factory=lambda: ["Dinner"])
     household_notes: str = ""
     drop_expired_after_days: int = 30  # hide expired items from the pantry this long after they expire
+    # Phone notifications via HA: "all"; "alerts_only" when each person's Claude (e.g. Claude Duet)
+    # handles meal ideas and follow-ups in chat; or "off".
+    ha_notifications: Literal["all", "alerts_only", "off"] = "all"
     meal_followup_at: str = "09:07"  # the morning after a planned meal, ask "did you make it?"
     assume_meal_made_after_hours: int = 24  # no answer by then counts as made; 0 = only explicit answers
     mcp: McpOptions = Field(default_factory=McpOptions)
