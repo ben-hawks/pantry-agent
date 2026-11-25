@@ -105,5 +105,24 @@ class BeaconClient:
                 return True
         return False
 
+    async def move_meal(self, entry_id: str, new_date: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Move a plan entry to another day. If that day already has the same meal type,
+        the two swap days (Beacon keeps one entry per slot). Returns (moved entry, swapped
+        entry or None). Raises LookupError if the entry is no longer on the plan."""
+        plan = await self.meal_plan()
+        entry = next((p for p in plan if p.get("id") == entry_id), None)
+        if entry is None:
+            raise LookupError("that meal is no longer on the Beacon plan")
+        old_date = entry.get("date")
+        if old_date == new_date:
+            return entry, None
+        other = next((p for p in plan if p is not entry and p.get("date") == new_date
+                      and p.get("meal_type") == entry.get("meal_type")), None)
+        entry["date"] = new_date
+        if other is not None:
+            other["date"] = old_date
+        await self._put(MEAL_PLAN_KEY, plan)
+        return entry, other
+
     async def aclose(self) -> None:
         await self._http.aclose()

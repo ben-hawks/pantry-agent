@@ -506,6 +506,49 @@ class PantryService:
                 log.exception("notify.%s failed", svc)
         return True
 
+    async def move_meal(self, *, new_date: str, suggestion_id: int | None = None,
+                        entry_id: str | None = None) -> str:
+        """Move a meal idea (by suggestion id) or a planned meal (by Beacon entry id) to
+        another day. Returns a short message for the panel. Raises ValueError when the
+        move isn't possible."""
+        try:
+            date.fromisoformat(new_date)
+        except ValueError:
+            raise ValueError("not a date") from None
+        if entry_id is None and suggestion_id is not None:
+            got = self.db.get_suggestion(suggestion_id)
+            if not got:
+                raise ValueError("unknown meal")
+            row, idea = got
+            if row["status"] == "accepted" and row["beacon_entry_id"]:
+                entry_id = row["beacon_entry_id"]
+            elif row["status"] != "pending":
+                raise ValueError("that idea was already turned down")
+            else:
+                if (new_date, idea.meal_type) in await self.beacon.filled_slots([new_date]):
+                    raise ValueError(f"{idea.meal_type} on {_day(new_date)} is already planned; move that one first")
+                self._set_meal_date(suggestion_id, idea, new_date)
+                return f"{idea.name} moved to {_day(new_date)}"
+        if not entry_id:
+            raise ValueError("nothing to move")
+        try:
+            entry, swapped = await self.beacon.move_meal(entry_id, new_date)
+        except LookupError as err:
+            raise ValueError(str(err)) from None
+        ours = {r["beacon_entry_id"]: r["id"] for r in self.db.suggestions("accepted") if r["beacon_entry_id"]}
+        for moved in [entry] + ([swapped] if swapped else []):
+            if moved.get("id") in ours:
+                sid = ours[moved["id"]]
+                self._set_meal_date(sid, self.db.get_suggestion(sid)[1], moved["date"])
+        msg = f"{entry.get('name') or 'Meal'} moved to {_day(new_date)}"
+        return msg + (f", swapped with {swapped.get('name')}" if swapped else "")
+
+    def _set_meal_date(self, sid: int, idea: MealIdea, new_date: str) -> None:
+        idea.date = new_date
+        self.db.update_suggestion_payload(sid, idea)
+        # Moving a meal into the future reopens "did you make it?"; follow-ups go by the new day.
+        self.db.set_meal_field(sid, date=new_date, followup_sent_at=None)
+
     async def run_locked(self, name: str, coro_fn):
         self.jobs[name] = "waiting"
         try:
@@ -522,6 +565,11 @@ class PantryService:
         finally:
             self.jobs.pop(name, None)
             log.info("job %s: done", name)
+
+
+def _day(iso: str) -> str:
+    d = date.fromisoformat(iso)
+    return d.strftime("%a %b ") + str(d.day)
 
 
 def beacon_notes(idea: MealIdea) -> str:

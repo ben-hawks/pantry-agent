@@ -109,6 +109,15 @@ button.chip{border:0;min-height:0;font-weight:500;padding:4px 12px}
 .slot .t{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
 .slot.idea{background:transparent;border:1px dashed var(--accent)}
 .slot a{color:inherit;text-decoration:none}
+.week .slot{cursor:grab;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.slot.dragging{opacity:.35}
+.slot.ghost{position:fixed;z-index:50;pointer-events:none;margin:0;box-shadow:0 8px 24px rgba(0,0,0,.25);
+  background:var(--card);transform:rotate(-2deg);cursor:grabbing}
+.day.drop{border-color:var(--accent);background:var(--card2);box-shadow:inset 0 0 0 2px var(--accent)}
+body.dragging-meal,body.dragging-meal *{cursor:grabbing!important}
+.slot[aria-busy=true]{opacity:.5}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:60;max-width:calc(100% - 32px);
+  background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;box-shadow:0 6px 20px rgba(0,0,0,.25)}
 
 /* pantry */
 .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}

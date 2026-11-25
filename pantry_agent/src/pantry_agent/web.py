@@ -145,16 +145,64 @@ async def _week(svc: PantryService, today: date) -> str:
     for d in days:
         k = d.isoformat()
         slots = sorted([(MEAL_ORDER.get(p.get("meal_type"), 9), p.get("meal_type", ""), p.get("name", ""),
-                         ours.get(p.get("id")), False) for p in planned if p.get("date") == k]
-                       + [(MEAL_ORDER.get(r["meal_type"], 9), r["meal_type"], r["name"], r["id"], True)
-                          for r in ideas if r["date"] == k])
+                         ours.get(p.get("id")), False, p.get("id")) for p in planned if p.get("date") == k]
+                       + [(MEAL_ORDER.get(r["meal_type"], 9), r["meal_type"], r["name"], r["id"], True, None)
+                          for r in ideas if r["date"] == k], key=lambda t: t[:3])
         cells = "".join(
-            f'<div class="slot{" idea" if is_idea else ""}"><span class="t">{e(mt)}{" · idea" if is_idea else ""}</span>'
-            + (f'<a href="recipes/{sid}">{e(name)}</a>' if sid else e(name)) + "</div>"
-            for _, mt, name, sid, is_idea in slots) or '<p class="muted">Nothing planned</p>'
+            f'<div class="slot{" idea" if is_idea else ""}" '
+            + (f'data-sid="{sid}"' if is_idea else f'data-entry="{e(eid or "")}"')
+            + f' title="Drag to another day"><span class="t">{e(mt)}{" · idea" if is_idea else ""}</span>'
+            + (f'<a href="recipes/{sid}" draggable="false">{e(name)}</a>' if sid else e(name)) + "</div>"
+            for _, mt, name, sid, is_idea, eid in slots) or '<p class="muted">Nothing planned</p>'
         label = ui.friendly_date(k, today) if (d - today).days < 2 else d.strftime("%a ") + str(d.day)
-        cols.append(f'<div class="day{" today" if d == today else ""}"><h4>{e(label)}</h4>{cells}</div>')
+        cols.append(f'<div class="day{" today" if d == today else ""}" data-date="{k}"><h4>{e(label)}</h4>{cells}</div>')
     return f'<div class="week">{"".join(cols)}</div>'
+
+
+WEEK_JS = """
+// Drag meals between days on the week view. Mouse: press and drag. Touch: press and hold,
+// then drag (a quick swipe still scrolls the week).
+(()=>{let st=null,drag=null,timer=null,over=null,raf=0,px=0,py=0,justDragged=false;
+const toast=m=>{let t=document.querySelector('.toast');if(!t){t=document.createElement('div');t.className='toast';
+  t.setAttribute('role','status');document.body.append(t);}t.textContent=m;t.hidden=false;clearTimeout(t._h);t._h=setTimeout(()=>t.hidden=true,3500);};
+function begin(){if(!st)return;const r=st.s.getBoundingClientRect();
+  drag={s:st.s,g:st.s.cloneNode(true),dx:st.x-r.left,dy:st.y-r.top};drag.g.classList.add('ghost');drag.g.style.width=r.width+'px';
+  document.body.append(drag.g);st.s.classList.add('dragging');document.body.classList.add('dragging-meal');
+  if(navigator.vibrate)navigator.vibrate(15);place();raf=requestAnimationFrame(edge);}
+function place(){if(!drag)return;drag.g.style.left=(px-drag.dx)+'px';drag.g.style.top=(py-drag.dy)+'px';
+  const d=document.elementFromPoint(px,py)?.closest('.day');if(d!==over){over?.classList.remove('drop');over=d;
+  if(d&&d!==drag.s.closest('.day'))d.classList.add('drop');}}
+function edge(){if(!drag)return;const w=document.querySelector('.week'),r=w.getBoundingClientRect();
+  if(px<r.left+40)w.scrollLeft-=8;else if(px>r.right-40)w.scrollLeft+=8;place();raf=requestAnimationFrame(edge);}
+function end(drop){clearTimeout(timer);cancelAnimationFrame(raf);const d=drag;st=null;drag=null;
+  document.body.classList.remove('dragging-meal');over?.classList.remove('drop');const target=over;over=null;
+  if(!d)return;justDragged=true;setTimeout(()=>justDragged=false,50);d.g.remove();d.s.classList.remove('dragging');
+  const from=d.s.closest('.day');if(drop&&target&&target!==from)move(d.s,target.dataset.date);}
+async function move(s,date){const fd=new FormData();fd.append('date',date);
+  if(s.dataset.sid)fd.append('sid',s.dataset.sid);else fd.append('entry',s.dataset.entry);
+  s.setAttribute('aria-busy','true');
+  try{const r=await fetch('meals/move',{method:'POST',body:fd}),j=await r.json();
+    if(!j.ok){toast(j.message);s.removeAttribute('aria-busy');return;}
+    const doc=new DOMParser().parseFromString(await(await fetch(location.href)).text(),'text/html');
+    const keep=document.querySelector('.week').scrollLeft;
+    for(const sel of ['.week','.meals','.summary']){const a=document.querySelector(sel),n=doc.querySelector(sel);if(a&&n)a.replaceWith(n);}
+    document.querySelector('.week').scrollLeft=keep;toast(j.message);
+  }catch(e){toast("Couldn't move it; try again");s.removeAttribute('aria-busy');}}
+document.addEventListener('pointerdown',ev=>{const s=ev.target.closest('.week .slot');if(!s||ev.button>0||drag)return;
+  st={s,x:ev.clientX,y:ev.clientY,touch:ev.pointerType!=='mouse'};px=ev.clientX;py=ev.clientY;
+  if(st.touch)timer=setTimeout(begin,350);});
+document.addEventListener('pointermove',ev=>{if(!st)return;px=ev.clientX;py=ev.clientY;
+  if(drag){place();return;}const far=Math.hypot(px-st.x,py-st.y)>6;
+  if(far&&st.touch){clearTimeout(timer);st=null;}else if(far){ev.preventDefault();begin();}});
+document.addEventListener('touchmove',ev=>{if(drag){ev.preventDefault();const t=ev.touches[0];px=t.clientX;py=t.clientY;place();}},{passive:false});
+document.addEventListener('pointerup',()=>end(true));
+document.addEventListener('pointercancel',()=>{if(!drag)end(false);});
+document.addEventListener('touchend',()=>{if(drag)end(true);});
+document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&drag)end(false);});
+document.addEventListener('contextmenu',ev=>{if(st||drag)ev.preventDefault();});
+document.addEventListener('click',ev=>{if(justDragged&&ev.target.closest('.week')){ev.preventDefault();ev.stopPropagation();}},true);
+})();
+"""
 
 
 # ---- Pantry tab -----------------------------------------------------------------
@@ -394,7 +442,7 @@ def create_app(svc: PantryService) -> FastAPI:
           {await _week(svc, today)}
           <h2 id="ideas">Ideas waiting for you</h2>
           {f'<div class="meals">{cards}</div>' if cards else '<div class="card"><p class="muted">No ideas waiting. Suggest some, or they\'ll arrive at the usual time.</p></div>'}"""
-        return ui.layout("Pantry · Meals", "", body, _summary(svc, items, today))
+        return ui.layout("Pantry · Meals", "", body, _summary(svc, items, today), WEEK_JS)
 
     @app.get("/pantry", response_class=HTMLResponse)
     async def pantry_tab() -> str:
@@ -616,6 +664,19 @@ def create_app(svc: PantryService) -> FastAPI:
         return back(request)
 
     # ---- JSON ----
+
+    @app.post("/meals/move")
+    async def move_meal(request: Request, date_: str = Form(..., alias="date"), sid: int | None = Form(None),
+                        entry: str | None = Form(None)):
+        """Drag-and-drop on the week view. Answers JSON to the page's script."""
+        try:
+            msg = await svc.move_meal(new_date=date_, suggestion_id=sid, entry_id=entry or None)
+        except ValueError as err:
+            return JSONResponse({"ok": False, "message": str(err)}, status_code=409)
+        except Exception as err:  # Beacon unreachable
+            log.warning("moving a meal failed: %s", err)
+            return JSONResponse({"ok": False, "message": "couldn't reach Beacon; try again"}, status_code=502)
+        return JSONResponse({"ok": True, "message": msg})
 
     @app.get("/api/jobs")
     async def api_jobs():
