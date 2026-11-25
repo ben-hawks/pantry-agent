@@ -43,7 +43,7 @@ def _qty(x: float) -> str:
 
 # ---- shared pieces ------------------------------------------------------------
 
-def _summary(svc: PantryService, items: list[PantryItem], today: date) -> str:
+def _summary(svc: PantryService, items: list[PantryItem], today: date, base: str = "") -> str:
     pills = []
     if alerts := svc.alerts():
         pills.append(("settings", "⚠️", f"<b>{len(alerts)}</b> need{'s' if len(alerts) == 1 else ''} attention", "bad"))
@@ -55,7 +55,7 @@ def _summary(svc: PantryService, items: list[PantryItem], today: date) -> str:
         pills.append(("./#ideas", "\U0001F37D️", f"<b>{n}</b> idea{'s' if n > 1 else ''} waiting", ""))
     if n := len(svc.db.meals_awaiting_outcome(before=today.isoformat())):
         pills.append(("history#confirm", "✅", f"<b>{n}</b> to confirm", ""))
-    return ui.summary_strip(pills)
+    return ui.summary_strip(pills, base)
 
 
 def _made_badge(r, today: date) -> str:
@@ -165,7 +165,7 @@ def _pantry_item(i: PantryItem, today: date) -> str:
       <div><div class="name">{e(i.name)}</div><div class="meta">{" · ".join(meta)}</div></div>
       <div class="left {i.status}">{e(ui.human_left(left, i.status))}</div>
       <div class="bar"><span class="{i.status}" style="width:{pct}%"></span></div>
-      <div class="acts">{stepper}
+      <div class="acts"><a class="btn small ghost edit" href="items/{i.product_id}">Edit</a>{stepper}
         <form method="post" action="products/{i.product_id}/adjust?next=pantry"><button name="kind" value="used_up" class="small ghost">Used up</button></form>
         <form method="post" action="products/{i.product_id}/adjust?next=pantry"><button name="kind" value="still_have" class="small ghost">Still have</button></form>
       </div></div>"""
@@ -181,6 +181,84 @@ function apply(){const t=q.value.trim().toLowerCase();
   document.getElementById('none').hidden=items.some(i=>!i.hidden);}
 chips.forEach(c=>c.onclick=()=>{f=c.dataset.f;apply()});q.oninput=apply;apply();
 """
+
+
+# ---- Add / edit an item ----------------------------------------------------------
+
+CATEGORIES = ["produce", "meat_seafood", "dairy_eggs", "bakery", "frozen", "pantry_staple", "snack", "beverage",
+              "condiment_spice", "deli_prepared", "household", "personal_care", "pet", "other"]
+STORES = ["other", "walmart", "costco", "aldi", "farm stand", "garden", "gift"]
+
+
+def _options(values, selected, label=lambda v: v.replace("_", " ").title(), blank: str | None = None) -> str:
+    opts = f'<option value="">{e(blank)}</option>' if blank is not None else ""
+    return opts + "".join(f'<option value="{e(v)}"{" selected" if v == selected else ""}>{e(label(v))}</option>'
+                          for v in values)
+
+
+def _storage_options(selected, blank=None) -> str:
+    return _options([k for k, _, _ in STORAGE], selected, lambda v: dict((k, f"{i} {l}") for k, l, i in STORAGE)[v], blank)
+
+
+def _new_item_page(svc: PantryService, error: str = "") -> str:
+    today = date.today()
+    body = f"""<p style="margin-top:12px"><a href="../pantry">&larr; Pantry</a></p><h2 style="margin-top:6px">Add an item</h2>
+      <p class="muted">For things that didn't come on a receipt. Leave the details blank and they're filled in like
+      receipt items are.</p>
+      {f'<div class="card" style="border-color:var(--bad)">{e(error)}</div>' if error else ""}
+      <form method="post" action="../items?next=pantry" class="card form" style="display:grid">
+        <label>What is it? <input name="name" required placeholder="e.g. farm eggs, dozen" autocomplete="off"></label>
+        <div class="two">
+          <label>How many <input name="quantity" type="number" min="0.01" step="any" value="1"></label>
+          <label>Got it on <input name="purchased_at" type="date" value="{today.isoformat()}" max="{today.isoformat()}"></label>
+        </div>
+        <div class="two">
+          <label>Kept in <select name="storage">{_storage_options("", blank="Figure it out")}</select></label>
+          <label>Lasts (days) <span class="muted">optional</span><input name="shelf_life_days" type="number" min="1" placeholder="auto"></label>
+        </div>
+        <label>From <select name="store">{_options(STORES, "other")}</select></label>
+        <div><button class="primary">Add to pantry</button></div>
+      </form>"""
+    return ui.layout("Pantry · Add item", "pantry", body, base="../")
+
+
+def _edit_item_page(svc: PantryService, pid: int) -> str | None:
+    p = svc.db.product(pid)
+    if p is None:
+        return None
+    today = date.today()
+    current = next((i for i in svc.pantry() if i.product_id == pid), None)
+    on_hand = ""
+    if current is not None:
+        on_hand = (f'<div class="card spread"><span><b>On hand:</b> {_qty(current.quantity)} · '
+                   f'<span class="{current.status}">{e(ui.human_left((current.gone_on - today).days, current.status))}</span></span>'
+                   f'<form method="post" action="../products/{pid}/quantity?next=pantry" class="row">'
+                   f'<button name="quantity" value="{_qty(max(0, current.quantity - 1))}" class="small">−</button>'
+                   f'<b>{_qty(current.quantity)}</b>'
+                   f'<button name="quantity" value="{_qty(current.quantity + 1)}" class="small">+</button></form></div>')
+    history = "".join(
+        f"""<div class="card entry"><span><b>{e(ui.friendly_date(h['purchased_at'], today))}</b>
+          <span class="muted">{_qty(h['quantity'])} · {e(h['store'].title())} · {e(h['raw_name'])}
+          {" · added by hand" if h['source'] == 'manual' else ""}</span></span>"""
+        + (f'<form method="post" action="{pid}/purchases/{h["item_id"]}/delete"><button class="small ghost">Remove</button></form>'
+           if h["source"] == "manual" else "") + "</div>"
+        for h in svc.db.product_purchases(pid))
+    body = f"""<p style="margin-top:12px"><a href="../pantry">&larr; Pantry</a></p>
+      <h2 style="margin-top:6px">{e(p['name'])}</h2>{on_hand}
+      <form method="post" action="{pid}" class="card form" style="display:grid;margin-top:12px">
+        <label>Name <span class="muted">renaming to an existing item merges the two</span>
+          <input name="name" required value="{e(p['name'])}"></label>
+        <div class="two">
+          <label>Kept in <select name="storage">{_storage_options(p['storage'])}</select></label>
+          <label>Lasts (days, unopened) <input name="shelf_life_days" type="number" min="1" value="{p['shelf_life_days']}"></label>
+        </div>
+        <label>Category <select name="category">{_options(CATEGORIES, p['category'])}</select></label>
+        <label class="check"><input type="checkbox" name="is_food" value="1"{" checked" if p['is_food'] else ""}>
+          It's food <span class="muted">(non-food items stay out of the pantry list and meal ideas)</span></label>
+        <div><button class="primary">Save</button></div>
+      </form>
+      <h2>Purchases</h2><div class="list">{history or '<p class="muted">None.</p>'}</div>"""
+    return ui.layout(f"Pantry · {p['name']}", "pantry", body, base="../")
 
 
 # ---- History tab ----------------------------------------------------------------
@@ -307,6 +385,7 @@ def create_app(svc: PantryService) -> FastAPI:
                           [("all", "All"), ("use_soon", "Use soon"), ("fresh", "Fresh"),
                            ("likely_out", "Probably gone"), ("expired", "Expired")])
         body = f"""<div class="toolbar"><input id="q" type="search" placeholder="Search the pantry…" aria-label="Search">
+            <a class="btn primary" href="items/new">+ Add item</a>
             <div class="row">{filters}</div></div>
           {"".join(groups) or '<div class="card"><p class="muted">No purchases yet. They appear as receipts come in.</p></div>'}
           <p id="none" class="muted" hidden>Nothing matches.</p>
@@ -424,6 +503,52 @@ def create_app(svc: PantryService) -> FastAPI:
             svc.db.add_adjustment(pid, kind)
             await svc.publish_sensors()
         return back(request)
+
+    def to(request: Request, path: str) -> RedirectResponse:
+        return RedirectResponse(request.headers.get("X-Ingress-Path", "").rstrip("/") + "/" + path, status_code=303)
+
+    @app.get("/items/new", response_class=HTMLResponse)
+    async def new_item() -> str:
+        return _new_item_page(svc)
+
+    @app.post("/items")
+    async def add_item(request: Request, name: str = Form(...), quantity: float = Form(1),
+                       storage: str = Form(""), shelf_life_days: str = Form(""), store: str = Form("other"),
+                       purchased_at: str = Form("")):
+        if storage not in ("", *[k for k, _, _ in STORAGE]):
+            storage = ""
+        try:
+            when = date.fromisoformat(purchased_at).isoformat() if purchased_at else None
+            days = int(shelf_life_days) if shelf_life_days.strip() else None
+            await svc.add_item(name, quantity, storage=storage or None, shelf_life_days=days,
+                               store=store.strip()[:40] or "other", purchased_at=when)
+        except ValueError as err:
+            return HTMLResponse(_new_item_page(svc, f"Not added: {err}"), status_code=400)
+        return back(request)
+
+    @app.get("/items/{pid}", response_class=HTMLResponse)
+    async def edit_item(pid: int):
+        page = _edit_item_page(svc, pid)
+        return HTMLResponse(page) if page else HTMLResponse(ui.bare_page("Not found", "<p>No such item.</p>"), 404)
+
+    @app.post("/items/{pid}")
+    async def save_item(request: Request, pid: int, name: str = Form(...), storage: str = Form(...),
+                        shelf_life_days: int = Form(...), category: str = Form(...), is_food: str = Form("")):
+        p = svc.db.product(pid)
+        if p is None or not name.strip():
+            return to(request, "pantry")
+        target = svc.db.update_product(
+            pid, name=name, category=category if category in CATEGORIES else p["category"],
+            storage=storage if storage in [k for k, _, _ in STORAGE] else p["storage"],
+            shelf_life_days=shelf_life_days, is_food=bool(is_food))
+        await svc.publish_sensors()
+        return to(request, f"items/{target}")
+
+    @app.post("/items/{pid}/purchases/{item_id}/delete")
+    async def delete_purchase(request: Request, pid: int, item_id: int):
+        svc.db.delete_manual_purchase(item_id)
+        await svc.publish_sensors()
+        return to(request, f"items/{pid}" if svc.db.product_purchases(pid) else "pantry")
 
     @app.post("/products/{pid}/quantity")
     async def quantity(request: Request, pid: int, quantity: float = Form(...)):

@@ -405,6 +405,60 @@ class PantryService:
                 log.info("meal %s: no answer, assuming it was made", row["id"])
                 await self.report_meal(row["id"], True, by="auto")
 
+    # ---- adding items by hand ---------------------------------------------------
+
+    DEFAULT_SHELF_LIFE = {"fridge": 7, "freezer": 90, "pantry": 180, "counter": 5}
+
+    async def add_item(self, name: str, quantity: float = 1, *, storage: str | None = None,
+                       shelf_life_days: int | None = None, store: str = "other",
+                       purchased_at: str | None = None) -> tuple[int, str]:
+        """Add something that didn't come on a receipt. Reuses an existing product of that
+        name; otherwise Claude fills in category, storage and shelf life (what you entered
+        wins), with plain defaults if Claude is unavailable. Returns (product id, name)."""
+        from .models import NormalizedProduct
+
+        name = name.strip()
+        if not name:
+            raise ValueError("an item needs a name")
+        existing = self.db.product_by_exact_name(name)
+        if existing is not None:
+            pid, canonical = existing["id"], existing["name"]
+            if storage or shelf_life_days:
+                self.db.update_product(pid, name=canonical, category=existing["category"],
+                                       storage=storage or existing["storage"],
+                                       shelf_life_days=shelf_life_days or existing["shelf_life_days"],
+                                       is_food=bool(existing["is_food"]))
+        else:
+            guess = None
+            try:
+                batch = await asyncio.to_thread(self.claude.normalize, "manual", [name], self.db.product_names())
+                guess = next((p for p in batch.products), None)
+            except Exception:
+                log.exception("couldn't classify %r; using defaults", name)
+            where = storage or (guess.storage if guess else "fridge")
+            product = NormalizedProduct(
+                raw_name=name,
+                canonical_name=(guess.canonical_name if guess else name.lower()),
+                category=guess.category if guess else "other",
+                is_food=guess.is_food if guess else True,
+                storage=where,
+                shelf_life_days=shelf_life_days or (guess.shelf_life_days if guess else self.DEFAULT_SHELF_LIFE[where]),
+                opened_shelf_life_days=guess.opened_shelf_life_days if guess else None,
+                servings_per_unit=guess.servings_per_unit if guess else None)
+            # Claude may map it onto an existing product ("Farm eggs" -> "large eggs").
+            pid = self.db.upsert_product("manual", product)
+            canonical = product.canonical_name
+            if storage or shelf_life_days:  # what was typed beats an existing product's values
+                row = self.db.product(pid)
+                self.db.update_product(pid, name=row["name"], category=row["category"],
+                                       storage=storage or row["storage"],
+                                       shelf_life_days=shelf_life_days or row["shelf_life_days"],
+                                       is_food=bool(row["is_food"]))
+        self.db.add_manual_purchase(pid, max(quantity, 0.01), store or "other",
+                                    purchased_at or self.now().date().isoformat(), name)
+        await self.publish_sensors()
+        return pid, canonical
+
     def alerts(self) -> list[str]:
         """Problems that need a person to act, for each person's Claude to mention."""
         out = []

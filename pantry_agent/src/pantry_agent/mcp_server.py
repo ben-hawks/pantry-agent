@@ -155,6 +155,20 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         ids = await svc.run_locked("suggest", svc.suggest_meals)
         return f"created {len(ids)} idea(s)" if ids else "no open meal slots to fill"
 
+    @mcp.tool(description="Add something to the pantry that didn't come on a receipt (farm stand, garden, gift). "
+                          "storage (fridge, freezer, pantry, counter) and shelf_life_days are optional; they're "
+                          "filled in automatically when left out.")
+    async def add_pantry_item(name: str, quantity: float = 1, storage: str | None = None,
+                              shelf_life_days: int | None = None, source: str = "other") -> str:
+        if storage and storage not in ("fridge", "freezer", "pantry", "counter"):
+            return "storage must be fridge, freezer, pantry or counter"
+        try:
+            _, canonical = await svc.add_item(name, quantity, storage=storage, shelf_life_days=shelf_life_days,
+                                              store=source[:40] or "other")
+        except ValueError as err:
+            return f"not added: {err}"
+        return f"added {quantity:g} × {canonical}"
+
     @mcp.tool(description="Correct the pantry estimate. kind is used_up, tossed, still_have, or set_quantity "
                           "(with `quantity`: how many are left, e.g. 1 of the 2 gallons of milk).")
     async def update_pantry_item(product_name: str, kind: str, quantity: float | None = None) -> str:

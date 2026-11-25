@@ -29,7 +29,7 @@ A Home Assistant add-on that does four things:
 | `preferences.py` | Accepted, rejected and rated meals plus most-bought foods are fed into meal planning. |
 | `integrations/beacon.py` | Writes meals and recipes with the same merge rules as Beacon's own `beacon_set_meal_plan`. Only open slots are filled. |
 | `mcp_server.py` | Remote MCP connector with per-person voting, so two Claude Duets can coordinate (see below). |
-| `web.py`, `ui.py` | The Pantry sidebar panel (HA ingress): **Meals** (week view, meal idea cards), **Pantry** (grouped by fridge/freezer/pantry with freshness bars, filters, search and a quantity stepper), **History** (did-you-make-it, star ratings, receipts) and **Settings** (receipts, email, Costco, Claude, behaviour), plus a printable recipe page with cook mode. Warm kitchen theme with dark mode; phone-first. |
+| `web.py`, `ui.py` | The Pantry sidebar panel (HA ingress): **Meals** (week view, meal idea cards), **Pantry** (grouped by fridge/freezer/pantry with freshness bars, filters, search and a quantity stepper; **+ Add item** for things that didn't come on a receipt, and an **Edit** page per item to fix its name, storage, shelf life or category, merge duplicates by renaming, or undo a hand-added purchase), **History** (did-you-make-it, star ratings, receipts) and **Settings** (receipts, email, Costco, Claude, behaviour), plus a printable recipe page with cook mode. Warm kitchen theme with dark mode; phone-first. |
 
 ## Setup
 
@@ -77,6 +77,8 @@ Each meal idea lists the pantry items it **uses up entirely** (the pack of groun
 - **No answer:** after `assume_meal_made_after_hours` (default 24) it's assumed made. Set 0 to change the pantry only on an explicit answer.
 
 You can also answer in the Pantry panel's **How were these?** list, or through Claude: the connector's `meals_to_confirm` and `report_meal` tools let your Duet ask about it in chat.
+
+To add something that didn't come on a receipt (farm stand eggs, garden tomatoes, a gift), use **+ Add item** on the Pantry tab, or tell your Claude: the connector's `add_pantry_item` tool does the same. Leave storage and shelf life blank and they're filled in the way receipt items are.
 
 ## Claude Duet: both of you deciding together
 

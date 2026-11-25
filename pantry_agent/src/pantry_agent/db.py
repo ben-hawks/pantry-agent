@@ -252,6 +252,63 @@ class Database:
             rows = self.query("SELECT id FROM products WHERE lower(name) LIKE lower(?)", (f"%{name.strip()}%",))
         return rows[0]["id"] if len(rows) == 1 else None
 
+    # ---- manual items & editing ------------------------------------------------
+
+    def product(self, pid: int) -> sqlite3.Row | None:
+        rows = self.query("SELECT * FROM products WHERE id = ?", (pid,))
+        return rows[0] if rows else None
+
+    def product_by_exact_name(self, name: str) -> sqlite3.Row | None:
+        rows = self.query("SELECT * FROM products WHERE lower(name) = lower(?)", (name.strip(),))
+        return rows[0] if rows else None
+
+    def update_product(self, pid: int, *, name: str, category: str, storage: str, shelf_life_days: int,
+                       is_food: bool) -> int:
+        """Edit a product. Renaming it to another product's name merges the two (aliases,
+        purchases and corrections move to that product). Returns the surviving id."""
+        name = name.strip()
+        other = self.product_by_exact_name(name)
+        with self._lock, self._conn:
+            c = self._conn
+            target = pid
+            if other is not None and other["id"] != pid:
+                target = other["id"]
+                for table in ("product_aliases", "purchase_items", "adjustments", "quantity_adjustments"):
+                    c.execute(f"UPDATE {table} SET product_id = ? WHERE product_id = ?", (target, pid))
+                c.execute("DELETE FROM products WHERE id = ?", (pid,))
+            c.execute("UPDATE products SET name = ?, category = ?, storage = ?, shelf_life_days = ?, is_food = ? "
+                      "WHERE id = ?", (name, category, storage, max(1, int(shelf_life_days)), int(is_food), target))
+        return target
+
+    def add_manual_purchase(self, pid: int, quantity: float, store: str, purchased_at: str, raw_name: str) -> int:
+        """Something that didn't come on a receipt: recorded as a one-line 'manual' receipt
+        so it joins the purchase history and estimates like anything else."""
+        import uuid
+        with self._lock, self._conn:
+            rid = self._conn.execute(
+                "INSERT INTO receipts (source, store, external_id, purchased_at, total, note, ingested_at) "
+                "VALUES ('manual', ?, ?, ?, NULL, 'added by hand', ?)",
+                (store, f"manual-{uuid.uuid4().hex[:12]}", purchased_at, _now())).lastrowid
+            self._conn.execute(
+                "INSERT INTO purchase_items (receipt_id, raw_name, product_id, quantity) VALUES (?, ?, ?, ?)",
+                (rid, raw_name, pid, quantity))
+        return rid
+
+    def product_purchases(self, pid: int) -> list[sqlite3.Row]:
+        return self.query(
+            "SELECT i.id AS item_id, i.quantity, i.raw_name, r.purchased_at, r.store, r.source "
+            "FROM purchase_items i JOIN receipts r ON r.id = i.receipt_id WHERE i.product_id = ? "
+            "ORDER BY r.purchased_at DESC, i.id DESC", (pid,))
+
+    def delete_manual_purchase(self, item_id: int) -> bool:
+        """Undo a manual add. Receipt-based purchases can't be deleted this way."""
+        rows = self.query("SELECT r.id FROM purchase_items i JOIN receipts r ON r.id = i.receipt_id "
+                          "WHERE i.id = ? AND r.source = 'manual'", (item_id,))
+        if not rows:
+            return False
+        self.execute("DELETE FROM receipts WHERE id = ?", (rows[0]["id"],))  # cascades to the line
+        return True
+
     def meals_awaiting_outcome(self, before: str) -> list[sqlite3.Row]:
         return self.query("SELECT * FROM meal_suggestions WHERE status = 'accepted' AND made IS NULL "
                           "AND date < ? ORDER BY date", (before,))

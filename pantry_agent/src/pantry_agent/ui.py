@@ -115,7 +115,15 @@ button.chip{border:0;min-height:0;font-weight:500;padding:4px 12px}
 .bar span{display:block;height:100%;border-radius:99px}
 .bar .fresh{background:var(--fresh)}.bar .use_soon{background:var(--warn)}.bar .expired,.bar .likely_out{background:var(--bad)}
 .item .left{font-size:13px;font-weight:600;text-align:right}
-.item .acts{grid-column:1/-1;display:flex;gap:6px;justify-content:flex-end}
+.item .acts{grid-column:1/-1;display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+.item .acts .edit{margin-right:auto}
+.form{display:grid;gap:12px;max-width:560px}
+.form label{display:grid;gap:4px;font-weight:600;font-size:14px;min-width:0}
+.form label span.muted{font-weight:400}
+.form input,.form select{font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);width:100%;min-width:0}
+.form .check{display:flex;align-items:center;gap:8px;font-weight:600;flex-wrap:wrap}
+.form .check input{width:auto}
+.form .two{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:end}
 
 /* history */
 .list{display:grid;gap:8px}
@@ -191,16 +199,17 @@ def stars(sid: int, rating: int | None, next_tab: str) -> str:
     return f'<form method="post" action="suggestions/{sid}/rate?next={next_tab}" class="stars">{buttons}</form>'
 
 
-def summary_strip(pills: list[tuple[str, str, str, str]]) -> str:
-    """pills: (href, emoji, text, css class)."""
+def summary_strip(pills: list[tuple[str, str, str, str]], base: str = "") -> str:
+    """pills: (href, emoji, text, css class). `base` prefixes links on deeper pages ("../")."""
     if not pills:
         return '<div class="summary"><span class="pill ok">✨ All caught up</span></div>'
     return '<div class="summary">' + "".join(
-        f'<a class="pill {cls}" href="{href}">{emoji} {text}</a>' for href, emoji, text, cls in pills) + "</div>"
+        f'<a class="pill {cls}" href="{base}{href}">{emoji} {text}</a>' for href, emoji, text, cls in pills) + "</div>"
 
 
-def layout(title: str, active: str, body: str, summary: str = "", script: str = "") -> str:
-    tabs = "".join(f'<a href="{path or "./"}" class="{"on" if path == active else ""}">{label}</a>'
+def layout(title: str, active: str, body: str, summary: str = "", script: str = "", base: str = "") -> str:
+    """`base` is "../" for pages one level down (items/5), so tab links still resolve."""
+    tabs = "".join(f'<a href="{base + path if path else (base or "./")}" class="{"on" if path == active else ""}">{label}</a>'
                    for path, label in TABS)
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
