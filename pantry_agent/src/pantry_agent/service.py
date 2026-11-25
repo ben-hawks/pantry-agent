@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as dtime, timedelta
 from pathlib import Path
 
 from . import preferences
@@ -35,6 +35,7 @@ class PantryService:
         self.oauth = None  # set when the MCP connector runs (see __main__.serve_mcp)
         self._costco = None  # CostcoClient, created on first use
         self.costco_pause = 1.0  # seconds between Costco API calls (be gentle)
+        self.now = datetime.now  # replaceable in tests
 
     # ---- ingest -------------------------------------------------------------
 
@@ -295,10 +296,96 @@ class PantryService:
         return f"recorded; waiting on {', '.join(waiting)}"
 
     async def handle_action(self, action: str) -> None:
-        # PANTRY_ACCEPT_<id> / PANTRY_REJECT_<id>
+        # PANTRY_<VERB>_<suggestion id>
         verb, _, sid = action.removeprefix(ACTION_PREFIX).partition("_")
-        if verb in ("ACCEPT", "REJECT") and sid.isdigit():
-            log.info("notification action %s -> %s", action, await self.decide(int(sid), verb == "ACCEPT"))
+        if not sid.isdigit():
+            return
+        if verb in ("ACCEPT", "REJECT"):
+            result = await self.decide(int(sid), verb == "ACCEPT")
+        elif verb in ("MADE", "NOTMADE"):
+            result = await self.report_meal(int(sid), verb == "MADE", by="notification")
+        elif verb in ("RATE5", "RATE3", "RATE1"):
+            self.db.rate_suggestion(int(sid), int(verb[-1]))
+            result = f"rated {verb[-1]}"
+        else:
+            return
+        log.info("notification action %s -> %s", action, result)
+
+    # ---- after the meal: did you make it? -------------------------------------
+
+    async def report_meal(self, sid: int, made: bool, by: str = "", rating: int | None = None) -> str:
+        """Record whether an accepted meal was made. If it was, the pantry items it
+        uses up are marked used as of the meal's date."""
+        found = self.db.get_suggestion(sid)
+        if not found:
+            return "unknown meal"
+        row, idea = found
+        if row["status"] != "accepted":
+            return f"that meal was {row['status']}, not on the plan"
+        if rating is not None:
+            self.db.rate_suggestion(sid, max(1, min(5, rating)))
+        if row["made"] is not None:
+            return "already recorded" + (f"; rated {rating}" if rating is not None else "")
+        self.db.set_meal_field(sid, made=int(made), made_at=self.now().isoformat(timespec="seconds"), made_by=by)
+        if not made:
+            await self.publish_sensors()
+            return "noted: not made, so its ingredients are still available"
+        used, unknown = [], []
+        for name in idea.uses_up:
+            pid = self.db.find_product(name)
+            if pid is None:
+                unknown.append(name)
+                continue
+            self.db.add_adjustment(pid, "used_up", note=f"meal {sid}: {idea.name}", at=idea.date)
+            used.append(name)
+        if unknown:
+            log.info("meal %s: no single pantry match for %s", sid, unknown)
+        if by != "auto" and rating is None and row["rating"] is None:
+            await self._notify_all(f"How was {idea.name}?", "Your answer helps pick future meals.",
+                                   actions=[{"action": f"{ACTION_PREFIX}RATE5_{sid}", "title": "Loved it"},
+                                            {"action": f"{ACTION_PREFIX}RATE3_{sid}", "title": "It was OK"},
+                                            {"action": f"{ACTION_PREFIX}RATE1_{sid}", "title": "Not again"}],
+                                   tag=f"pantry-meal-{sid}")
+            self.db.set_meal_field(sid, rating_asked_at=self.now().isoformat(timespec="seconds"))
+        await self.publish_sensors()
+        return "noted: made" + (f"; marked used: {', '.join(used)}" if used else "")
+
+    async def meal_followups(self) -> None:
+        """The morning after a planned meal, ask whether it was made; with no answer
+        after `assume_meal_made_after_hours`, assume it was (0 = never assume)."""
+        now = self.now()
+        h, m = map(int, self.s.meal_followup_at.split(":"))
+        assume = timedelta(hours=self.s.assume_meal_made_after_hours)
+        for row in self.db.meals_awaiting_outcome(before=now.date().isoformat()):
+            meal_day = date.fromisoformat(row["date"])
+            if row["followup_sent_at"] is None:
+                if now < datetime.combine(meal_day + timedelta(days=1), dtime(h, m)):
+                    continue
+                if (now.date() - meal_day).days > 3:
+                    # Meals from before this feature (or a long outage): don't send stale questions.
+                    if assume:
+                        await self.report_meal(row["id"], True, by="auto")
+                    continue
+                _, idea = self.db.get_suggestion(row["id"])
+                when = "last night" if idea.meal_type == "Dinner" else f"{meal_day.strftime('%A')} ({idea.meal_type.lower()})"
+                uses = f" If you did, I'll mark {', '.join(idea.uses_up)} as used." if idea.uses_up else ""
+                await self._notify_all(f"Did you make {idea.name}?", f"It was planned for {when}.{uses}",
+                                       actions=[{"action": f"{ACTION_PREFIX}MADE_{row['id']}", "title": "Made it"},
+                                                {"action": f"{ACTION_PREFIX}NOTMADE_{row['id']}",
+                                                 "title": "Didn't make it"}],
+                                       tag=f"pantry-meal-{row['id']}")
+                self.db.set_meal_field(row["id"], followup_sent_at=now.isoformat(timespec="seconds"))
+            elif assume and now - datetime.fromisoformat(row["followup_sent_at"]) >= assume:
+                log.info("meal %s: no answer, assuming it was made", row["id"])
+                await self.report_meal(row["id"], True, by="auto")
+
+    def meals_to_confirm(self) -> list[dict]:
+        out = []
+        for row in self.db.meals_awaiting_outcome(before=self.now().date().isoformat()):
+            _, idea = self.db.get_suggestion(row["id"])
+            out.append({"id": row["id"], "date": idea.date, "meal_type": idea.meal_type, "name": idea.name,
+                        "uses_up": idea.uses_up, "asked": row["followup_sent_at"] is not None})
+        return out
 
     async def shopping_advice(self):
         items = self.pantry()

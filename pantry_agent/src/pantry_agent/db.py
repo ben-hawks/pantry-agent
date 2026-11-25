@@ -103,6 +103,26 @@ class Database:
         self._lock = threading.Lock()
         with self._lock:
             self._conn.executescript(SCHEMA)
+            self._migrate()
+
+    # Columns added after the first release; ALTER TABLE keeps existing databases.
+    _ADDED_COLUMNS = {
+        "meal_suggestions": {
+            "made": "INTEGER",            # 1 made, 0 not made, NULL not known yet
+            "made_at": "TEXT",
+            "made_by": "TEXT",            # person, 'notification', 'panel', or 'auto'
+            "followup_sent_at": "TEXT",
+            "rating_asked_at": "TEXT",
+        },
+    }
+
+    def _migrate(self) -> None:
+        for table, cols in self._ADDED_COLUMNS.items():
+            have = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+            for col, typ in cols.items():
+                if col not in have:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        self._conn.commit()
 
     def query(self, sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
         with self._lock:
@@ -199,9 +219,26 @@ class Database:
     def adjustments(self) -> list[sqlite3.Row]:
         return self.query("SELECT product_id, at, kind FROM adjustments ORDER BY at")
 
-    def add_adjustment(self, product_id: int, kind: str, note: str = "") -> None:
+    def add_adjustment(self, product_id: int, kind: str, note: str = "", at: str | None = None) -> None:
+        """`at` (YYYY-MM-DD) dates the correction; a meal's used-up items are dated the meal day,
+        so groceries bought after it aren't affected."""
         self.execute("INSERT INTO adjustments (product_id, at, kind, note) VALUES (?, ?, ?, ?)",
-                     (product_id, datetime.now().date().isoformat(), kind, note))
+                     (product_id, at or datetime.now().date().isoformat(), kind, note))
+
+    def find_product(self, name: str) -> int | None:
+        """Exact name (case-insensitive), else a single partial match."""
+        rows = self.query("SELECT id FROM products WHERE lower(name) = lower(?)", (name.strip(),))
+        if not rows:
+            rows = self.query("SELECT id FROM products WHERE lower(name) LIKE lower(?)", (f"%{name.strip()}%",))
+        return rows[0]["id"] if len(rows) == 1 else None
+
+    def meals_awaiting_outcome(self, before: str) -> list[sqlite3.Row]:
+        return self.query("SELECT * FROM meal_suggestions WHERE status = 'accepted' AND made IS NULL "
+                          "AND date < ? ORDER BY date", (before,))
+
+    def set_meal_field(self, sid: int, **fields: Any) -> None:
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        self.execute(f"UPDATE meal_suggestions SET {cols} WHERE id = ?", (*fields.values(), sid))
 
     # ---- meal suggestions ---------------------------------------------------
 

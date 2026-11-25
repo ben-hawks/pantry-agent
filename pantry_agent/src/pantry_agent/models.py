@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 Storage = Literal["pantry", "fridge", "freezer", "counter"]
 Category = Literal[
@@ -65,7 +65,19 @@ class MealIdea(BaseModel):
     ingredients: list[str] = Field(description="Ingredient lines with rough amounts.")
     uses_pantry_items: list[str] = Field(description="Canonical pantry product names this uses, especially expiring ones.")
     missing_items: list[str] = Field(description="Ingredients not in the pantry that would need buying.")
+    uses_up: list[str] = Field(description=(
+        "The pantry items this meal finishes completely (e.g. the whole pack of ground beef, the 8 oz of "
+        "mushrooms), copied exactly from the pantry list. Leave out anything it only uses some of: rice, "
+        "spices, sauces, oils, a few eggs from a carton."))
     prep_minutes: int
+
+    @model_validator(mode="before")
+    @classmethod
+    def _older_saved_ideas(cls, data):
+        # Suggestions saved before uses_up existed (pre-0.4.0) load with nothing to use up.
+        if isinstance(data, dict) and "uses_up" not in data:
+            data = {**data, "uses_up": []}
+        return data
 
 
 class MealPlan(BaseModel):

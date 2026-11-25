@@ -58,6 +58,16 @@ A Home Assistant add-on that does four things:
    The token can read your Costco account's order history. It's stored only in the add-on's private database (`/data`), never in the add-on options or logs. This uses Costco's undocumented internal API, which may change or be blocked, and its use may conflict with Costco's terms; costco-mcp's README discusses the same trade-off.
 7. **Grocy (optional):** not needed, because Beacon has its own meal planner. If you install Grocy later, enable `grocy` to mirror stock into it, and see the grocy-mcp section below.
 
+## After a meal: did you make it?
+
+Each meal idea lists the pantry items it **uses up entirely** (the pack of ground beef, the 8 oz of mushrooms), separately from ones it only dips into (rice, spices, a splash of milk). The morning after a planned meal (`meal_followup_at`, default 09:07) you get a notification:
+
+- **Made it:** those used-up items come off the pantry list, dated the day of the meal, so groceries bought since are unaffected. Then "How was it?" (**Loved it / It was OK / Not again**) feeds the household's preferences.
+- **Didn't make it:** nothing changes; the ingredients stay available for future ideas.
+- **No answer:** after `assume_meal_made_after_hours` (default 24) it's assumed made. Set 0 to change the pantry only on an explicit answer.
+
+You can also answer in the Pantry panel's **How were these?** list, or through Claude: the connector's `meals_to_confirm` and `report_meal` tools let your Duet ask about it in chat.
+
 ## Claude Duet: both of you deciding together
 
 Claude Duet has no inbound API, but it reads the connectors on your Claude account every few hours. Pantry Agent exposes an MCP connector. Each of you adds it to your **own** Claude account and signs in with your **own Home Assistant login**, and then your Duet can:

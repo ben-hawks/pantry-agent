@@ -31,7 +31,11 @@ This connector is signed in as one person (see whoami), and votes always count f
 When list_meal_ideas shows ideas still waiting on your person, ask them in one short message
 (the day, the meal, and anything that needs buying), then record their answer with
 vote_on_meal_idea. Never vote without asking. Approved meals go on the family's Beacon calendar
-automatically once the household's approval rule is met."""
+automatically once the household's approval rule is met.
+
+After a planned meal's day has passed, meals_to_confirm lists the ones nobody has reported on. Ask
+whether they made it (and how it was), then call report_meal; if they did, the pantry items it used
+up come off the pantry list. Unanswered meals are assumed made after a while."""
 
 
 def build_provider(svc: PantryService) -> PantryOAuthProvider:
@@ -91,6 +95,17 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         if token is None or not token.subject:
             return "not signed in: reconnect the Pantry Agent connector"
         return await svc.vote(suggestion_id, token.subject, approve, comment)
+
+    @mcp.tool(description="Planned meals whose day has passed and nobody has said whether they were made.")
+    def meals_to_confirm() -> list[dict]:
+        return svc.meals_to_confirm()
+
+    @mcp.tool(description="Record whether a planned meal was made, optionally with a 1-5 rating. If it was "
+                          "made, the pantry items it uses up are marked used as of the meal's date.")
+    async def report_meal(suggestion_id: int, made: bool, rating: int | None = None) -> str:
+        token = get_access_token()
+        who = token.subject if token and token.subject else "claude"
+        return await svc.report_meal(suggestion_id, made, by=who, rating=rating)
 
     @mcp.tool(description="Who this connector is signed in as.")
     def whoami() -> str:

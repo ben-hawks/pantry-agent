@@ -45,6 +45,19 @@ def _background(svc: PantryService, name: str, fn) -> None:
     asyncio.create_task(run())
 
 
+def _made_cell(r, today: date) -> str:
+    """Whether a planned meal was made; buttons once its day has passed."""
+    if r["made"] == 1:
+        return '<span class="fresh">made</span>' + (' <span class="muted">(assumed)</span>' if r["made_by"] == "auto" else "")
+    if r["made"] == 0:
+        return '<span class="muted">not made</span>'
+    if r["date"] >= today.isoformat():
+        return '<span class="muted">upcoming</span>'
+    return (f'<form method="post" action="meals/{r["id"]}/made" class="row">'
+            '<button name="made" value="1" class="primary">Made it</button>'
+            '<button name="made" value="0">Didn\'t</button></form>')
+
+
 def _costco_section(svc: PantryService) -> str:
     from .sources.costco_api import BOOKMARKLET
 
@@ -96,7 +109,7 @@ def create_app(svc: PantryService) -> FastAPI:
             for r in pending) or '<p class="muted">No ideas waiting.</p>'
 
         rate = "".join(
-            f"""<tr><td>{e(r['date'])}</td><td>{e(r['name'])}</td><td>
+            f"""<tr><td>{e(r['date'])}</td><td>{e(r['name'])}</td><td>{_made_cell(r, today)}</td><td>
             <form method="post" action="suggestions/{r['id']}/rate" class="row">
             {''.join(f'<button name="rating" value="{n}" {"class=primary" if r["rating"] == n else ""}>{n}</button>' for n in range(1, 6))}
             </form></td></tr>""" for r in accepted)
@@ -166,6 +179,11 @@ def create_app(svc: PantryService) -> FastAPI:
     @app.post("/suggestions/{sid}/rate")
     async def rate(request: Request, sid: int, rating: int = Form(...)):
         svc.db.rate_suggestion(sid, max(1, min(5, rating)))
+        return back(request)
+
+    @app.post("/meals/{sid}/made")
+    async def meal_made(request: Request, sid: int, made: int = Form(...)):
+        await svc.report_meal(sid, bool(made), by="panel")
         return back(request)
 
     @app.post("/products/{pid}/adjust")

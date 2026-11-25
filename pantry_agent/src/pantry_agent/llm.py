@@ -42,7 +42,9 @@ Priorities, in order:
 2. Match what the household has liked; avoid what they rejected and anything in their notes they avoid.
 3. Keep missing_items short (ideally 0-2 common items).
 4. Do not repeat a meal from the recent list.
-Fill exactly the open slots you are given, one idea per slot."""
+Fill exactly the open slots you are given, one idea per slot.
+For each idea, list in uses_up only the pantry items the meal finishes completely, by their exact pantry
+names; items it uses part of stay out, since the household will still have them afterwards."""
 
 SHOPPING_SYSTEM = """You help a household restock groceries. Suggest items they are likely out of or about to run out of, staples they buy regularly, and anything needed for accepted upcoming meals. Prefer the store they usually buy each item from."""
 
