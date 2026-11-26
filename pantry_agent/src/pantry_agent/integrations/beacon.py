@@ -73,6 +73,13 @@ class BeaconClient:
             raise ValueError("beacon_meal_plans is not a JSON array; refusing to touch it")
         return plan
 
+    async def recipes(self) -> list[dict[str, Any]]:
+        """Beacon's recipe box (meals added in Beacon point at these by recipe_id)."""
+        store = await self._get(RECIPES_KEY)
+        if isinstance(store, dict):
+            store = store.get("recipes")
+        return [r for r in store or [] if isinstance(r, dict)]
+
     async def filled_slots(self, dates: list[str]) -> set[tuple[str, str]]:
         return {(e.get("date"), e.get("meal_type")) for e in await self.meal_plan() if e.get("date") in dates}
 

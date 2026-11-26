@@ -219,27 +219,35 @@ class PantryService:
 
     # ---- meals --------------------------------------------------------------
 
-    async def suggest_meals(self) -> list[int]:
+    async def suggest_meals(self, dates: list[str] | None = None, limit: int | None = None,
+                            note: str = "", notify_each: bool = True) -> list[int]:
         today = date.today()
         self.db.expire_stale_suggestions(today.isoformat())
-        dates = [(today + timedelta(days=d)).isoformat() for d in range(1, self.s.plan_days_ahead + 1)]
+        dates = dates or [(today + timedelta(days=d)).isoformat() for d in range(1, self.s.plan_days_ahead + 1)]
         filled = await self.beacon.filled_slots(dates)
         pending = {(r["date"], r["meal_type"]) for r in self.db.suggestions("pending")}
         open_slots = [f"{d} {mt}" for d in dates for mt in self.s.meal_types
-                      if (d, mt) not in filled and (d, mt) not in pending][: self.s.suggestions_per_run]
+                      if (d, mt) not in filled and (d, mt) not in pending][: limit or self.s.suggestions_per_run]
         if not open_slots:
-            log.info("no open meal slots in the next %d days", self.s.plan_days_ahead)
+            log.info("no open meal slots on %s..%s", dates[0], dates[-1])
             return []
         items = self.pantry()
         plan = await asyncio.to_thread(
             self.claude.suggest_meals, pantry=pantry_summary(items),
             preferences=preferences.preference_summary(self.db, items),
             recent_meals=preferences.recent_meals(self.db), slots=open_slots,
-            household_notes=self.s.household_notes)
+            household_notes=self.s.household_notes, note=note)
+        wanted = {tuple(s.split(" ", 1)) for s in open_slots}
         ids = []
         for idea in plan.ideas:
+            if (idea.date, idea.meal_type) not in wanted:
+                log.info("ignoring idea for an unrequested slot: %s %s", idea.date, idea.meal_type)
+                continue
+            wanted.discard((idea.date, idea.meal_type))
             sid = self.db.add_suggestion(idea)
             ids.append(sid)
+            if not notify_each:
+                continue
             day = datetime.fromisoformat(idea.date).strftime("%a")
             missing = f" Need: {', '.join(idea.missing_items)}." if idea.missing_items else ""
             await self._notify_all(
@@ -270,8 +278,100 @@ class PantryService:
         entry_id = await self.beacon.add_meal(date=idea.date, meal_type=idea.meal_type, name=idea.name,
                                               notes=beacon_notes(idea), ingredients=idea.ingredients)
         self.db.decide_suggestion(sid, "accepted", entry_id)
+        self._list_meal_needs(idea)
         await self.publish_sensors()
         return "added to Beacon"
+
+    def _list_meal_needs(self, idea: MealIdea) -> list[str]:
+        """Put what an accepted meal still needs on the Shop list (once)."""
+        rows = self.db.shopping_items()
+        have = {r["name"].lower() for r in rows}
+        waiting = {r["name"].lower(): r["id"] for r in rows if r["status"] == "suggested"}
+        added = []
+        for need in idea.missing_items:
+            name = " ".join(need.split())
+            if name.lower() in waiting:  # suggested earlier: the meal makes it a yes
+                self.db.update_shopping_item(waiting.pop(name.lower()), status="needed",
+                                             why=f"for {idea.name} ({_day(idea.date)})")
+                added.append(name)
+                continue
+            if not name or name.lower() in have:
+                continue
+            product = self.db.product_by_exact_name(name)
+            pid = product["id"] if product else None
+            store = self._cart_store(name)
+            self.db.add_shopping_item(name=name, store=store, source="meal", product_id=pid,
+                                      why=f"for {idea.name} ({_day(idea.date)})",
+                                      search_term=self._search_term(pid, store))
+            have.add(name.lower())
+            added.append(name)
+        return added
+
+    @staticmethod
+    def next_week(today: date) -> list[str]:
+        """Monday to Sunday of the coming week."""
+        monday = today + timedelta(days=7 - today.weekday())
+        return [(monday + timedelta(days=d)).isoformat() for d in range(7)]
+
+    async def plan_week(self) -> dict:
+        """Meal ideas for every open slot next week, plus suggested groceries for the Shop list.
+        Accepting a meal puts its missing ingredients on the list; suggested groceries wait for
+        a yes on the Shop tab (or from someone's Claude)."""
+        today = self.now().date()
+        dates = self.next_week(today)
+        ids = await self.suggest_meals(
+            dates=dates, limit=7 * len(self.s.meal_types), notify_each=False,
+            note=(f"Today is {today.isoformat()}; these meals are for next week. Only count pantry items that "
+                  "will still be good on the meal's date. Vary the week: different proteins and cuisines, "
+                  "and reuse ingredients across meals where it helps use up a pack."))
+        await self.refresh_shopping_list()
+        meals, meal_needs = [], set()
+        for r in self.db.query("SELECT id FROM meal_suggestions WHERE status IN ('pending', 'accepted') "
+                               "AND date >= ? AND date <= ? ORDER BY date", (dates[0], dates[-1])):
+            _, idea = self.db.get_suggestion(r["id"])
+            meal_needs |= {n.lower().strip() for n in idea.missing_items}
+            meals.append(f"- {idea.date} {idea.meal_type}: {idea.name} (needs: {', '.join(idea.missing_items) or 'nothing'})")
+        on_list = self.db.shopping_items()
+        items = self.pantry()
+        advice = await asyncio.to_thread(
+            self.claude.week_groceries, pantry=pantry_summary(items),
+            preferences=preferences.preference_summary(self.db, items), meals="\n".join(meals),
+            on_list="\n".join(f"- {r['name']}" for r in on_list))
+        have = {r["name"].lower() for r in on_list} | meal_needs  # meal needs come with the meal
+        suggested = 0
+        for s in advice.suggestions[:12]:
+            name = " ".join(s.item.split())
+            if not name or name.lower() in have:
+                continue
+            product = self.db.product_by_exact_name(name)
+            pid = product["id"] if product else None
+            store = "walmart" if s.store == "walmart" else self._cart_store(name)
+            item_id = self.db.add_shopping_item(name=name, store=store, source="suggested", product_id=pid,
+                                                why=s.reason, search_term=self._search_term(pid, store))
+            self.db.update_shopping_item(item_id, status="suggested")
+            have.add(name.lower())
+            suggested += 1
+        if ids or suggested:
+            parts = [f"{len(ids)} meal idea{'s' if len(ids) != 1 else ''}" if ids else "",
+                     f"{suggested} grocery suggestion{'s' if suggested != 1 else ''}" if suggested else ""]
+            await self._notify_all("Next week's plan is ready",
+                                   f"{' and '.join(p for p in parts if p)} to look over in the Pantry panel.",
+                                   actions=[{"action": "URI", "title": "Open", "uri": self.panel_path()}],
+                                   tag="pantry-week")
+        await self.publish_sensors()
+        return {"meal_ideas": len(ids), "grocery_suggestions": suggested}
+
+    def answer_grocery_suggestion(self, item_id: int, accept: bool) -> str:
+        row = self.db.shopping_item(item_id)
+        if row is None or row["archived_at"] or row["status"] != "suggested":
+            return f"item {item_id}: not a waiting suggestion"
+        if accept:
+            self.db.update_shopping_item(item_id, status="needed")
+            return f"{row['name']}: added to the list"
+        # Archived, so the next refresh doesn't offer it again for a few days.
+        self.db.update_shopping_item(item_id, status="declined", archived_at=datetime.now(timezone.utc)
+                                     .isoformat(timespec="seconds"))
+        return f"{row['name']}: not this time"
 
     async def ensure_recipe(self, sid: int) -> MealIdea:
         """The idea's full recipe, writing it with Claude if it was saved without one.
@@ -795,6 +895,7 @@ class PantryService:
                           "not_found": [item(r) for r in mine if r["status"] == "not_found"]}
         out["aldi"]["how"] = "pickup order on ALDI's own site"
         out["skipped"] = [item(r) for r in rows if r["status"] == "skipped"]
+        out["suggested"] = [{**item(r), "store": r["store"]} for r in rows if r["status"] == "suggested"]
         return out
 
     def cart_prompt(self) -> str:

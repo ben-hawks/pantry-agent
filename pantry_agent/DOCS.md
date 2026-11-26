@@ -108,6 +108,11 @@ The **Shop** tab builds this week's list from:
 
 Each item shows the name from your last receipt, e.g. "Friendly Farms 2% Milk", so searches find the product you usually buy.
 
+**Planning next week.** **🗓️ Plan next week** (Meals or Shop tab, or ask your Claude) has Claude suggest a meal for every open slot next Monday to Sunday, and a few extra groceries (staples, breakfast basics, regular buys).
+- Accepting a meal puts its missing ingredients on the Shop list straight away.
+- Suggested groceries wait in **Suggested for next week** on the Shop tab until you tap **Add** (or **Add all**) or **No thanks**.
+- Nothing reaches the cart prompt until it's accepted.
+
 **Filling the carts.** Tap **Copy prompt for Claude in Chrome** and paste it into Claude in Chrome's side panel (or **Open in the Claude app**, which starts a desktop app chat with the prompt filled in).
 1. It adds the ALDI items as a pickup order on ALDI's own site.
 2. Then it adds the Walmart items, plus anything ALDI didn't have.
@@ -118,7 +123,7 @@ Items ALDI doesn't carry move to the Walmart list, and next week they go straigh
 
 **Reminder.** Once a week (`shopping.reminder_day`, default Saturday, at `shopping.reminder_at`), the list is refreshed and you get a phone notification. Your Duet also mentions it when it checks `alerts`, until everything is in a cart. Duet can't drive your browser, so it hands you the prompt.
 
-When the orders are placed, tap **Done shopping** (or tell your Claude). The connector tools are `get_cart_list`, `report_cart_items`, `add_to_shopping_list` and `done_shopping`.
+When the orders are placed, tap **Done shopping** (or tell your Claude). The connector tools are `get_cart_list`, `report_cart_items`, `add_to_shopping_list`, `done_shopping`, `plan_next_week` and `answer_grocery_suggestions`. `get_meal_plan` shows the planned meals with ingredients and notes (for meals added in Beacon too), and `get_recipe` gives the full steps.
 
 ## Claude Duet: both of you deciding together
 

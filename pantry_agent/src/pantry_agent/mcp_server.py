@@ -41,6 +41,9 @@ After a planned meal's day has passed, meals_to_confirm lists the ones nobody ha
 whether they made it (and how it was), then call report_meal; if they did, the pantry items it used
 up come off the pantry list. Unanswered meals are assumed made after a while.
 
+Meals and recipes: get_meal_plan lists what's planned with ingredients; get_recipe gives the full
+steps for a meal Pantry Agent suggested. plan_next_week drafts next week's meals and extra groceries.
+
 Pantry details: get_pantry shows where each item is kept and how long it has left. If your person says
 something is kept elsewhere or lasts a different time (e.g. "we freeze the chicken"), fix it with
 edit_pantry_item; if they used some, use update_pantry_item.
@@ -104,6 +107,7 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
             out.append({
                 "id": row["id"], "date": idea.date, "meal_type": idea.meal_type, "name": idea.name,
                 "description": idea.description, "prep_minutes": idea.prep_minutes,
+                "ingredients": idea.ingredients,
                 "uses_from_pantry": idea.uses_pantry_items, "needs_buying": idea.missing_items,
                 "votes": {p: {"approve": v, "comment": c} for p, (v, c) in votes.items()},
                 "waiting_on": [m for m in svc.s.mcp.names if m not in votes],
@@ -198,11 +202,46 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         return [{"name": i.name, "usual_store": i.usual_store, "times_bought": i.purchase_count}
                 for i in restock_candidates(svc.pantry())]
 
-    @mcp.tool(description="Meals already on the Beacon calendar for the next `days` days.")
-    async def get_meal_plan(days: int = 7) -> list[dict]:
-        dates = {(date.today() + timedelta(days=d)).isoformat() for d in range(days)}
-        return [{"date": e.get("date"), "meal_type": e.get("meal_type"), "name": e.get("name")}
-                for e in await svc.beacon.meal_plan() if e.get("date") in dates]
+    @mcp.tool(description="Meals on the family's Beacon meal plan for the next `days` days (default 14), "
+                          "with ingredients and notes. Meals Pantry Agent suggested have a suggestion_id: pass "
+                          "it to get_recipe for the full steps.")
+    async def get_meal_plan(days: int = 14) -> list[dict[str, Any]]:
+        today = date.today()
+        dates = {(today + timedelta(days=d)).isoformat() for d in range(max(1, days))}
+        ours = {r["beacon_entry_id"]: r["id"] for r in svc.db.suggestions("accepted") if r["beacon_entry_id"]}
+        try:
+            recipes = {r.get("id"): r for r in await svc.beacon.recipes()}
+        except Exception:
+            recipes = {}
+        out = []
+        for entry in sorted((e for e in await svc.beacon.meal_plan() if e.get("date") in dates),
+                            key=lambda e: (e.get("date"), e.get("meal_type", ""))):
+            sid = ours.get(entry.get("id"))
+            meal = {"date": entry.get("date"), "meal_type": entry.get("meal_type"), "name": entry.get("name"),
+                    "notes": entry.get("notes") or "", "suggestion_id": sid}
+            if sid:
+                _, idea = svc.db.get_suggestion(sid)
+                meal.update(ingredients=idea.ingredients, needs_buying=idea.missing_items,
+                            has_full_recipe=bool(idea.steps))
+            else:
+                meal.update(ingredients=(recipes.get(entry.get("recipe_id")) or {}).get("ingredients") or [],
+                            has_full_recipe=False)
+            out.append(meal)
+        return out
+
+    @mcp.tool(description="Plan next week (Monday to Sunday): meal ideas for every open slot, plus suggested "
+                          "groceries. Ideas then show in list_meal_ideas for the household to answer (accepting "
+                          "one puts its missing ingredients on the Shop list); suggested groceries are in "
+                          "get_cart_list under `suggested` until answered with answer_grocery_suggestions. "
+                          "Takes a minute or two.")
+    async def plan_next_week() -> dict[str, Any]:
+        return await svc.run_locked("plan_week", svc.plan_week)
+
+    @mcp.tool(description="Accept or decline suggested groceries (ids from get_cart_list's `suggested`). "
+                          "Accepted ones go on this week's cart list. Ask your person first.")
+    def answer_grocery_suggestions(accept: list[int] | None = None, decline: list[int] | None = None) -> list[str]:
+        return ([svc.answer_grocery_suggestion(i, True) for i in accept or []]
+                + [svc.answer_grocery_suggestion(i, False) for i in decline or []])
 
     @mcp.tool(description="Generate new meal ideas now for open slots in the next few days.")
     async def request_meal_ideas() -> str:

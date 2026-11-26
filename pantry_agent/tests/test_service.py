@@ -32,14 +32,23 @@ class FakeClaude:
                               shelf_life_days=row(n)[3], opened_shelf_life_days=None, servings_per_unit=None)
             for n in raw_names])
 
-    def suggest_meals(self, *, pantry, preferences, recent_meals, slots, household_notes):
+    def suggest_meals(self, *, pantry, preferences, recent_meals, slots, household_notes, note=""):
         self.meal_prompt = pantry
+        self.meal_note, self.meal_slots = note, slots
         d, mt = slots[0].split(" ")
         return MealPlan(ideas=[MealIdea(name="Mushroom stroganoff", meal_type=mt, date=d, description="Uses mushrooms.",
                                         ingredients=["8 oz mushrooms", "egg noodles"], uses_pantry_items=["baby bella mushrooms"],
                                         missing_items=["egg noodles"], prep_minutes=30, servings=2,
                                         steps=["Boil the noodles.", "Brown the mushrooms in butter, 6-8 min.",
                                                "Stir in sour cream and toss with the noodles."])])
+
+    def week_groceries(self, *, pantry, preferences, meals, on_list):
+        from pantry_agent.models import PurchaseSuggestion, ShoppingAdvice
+        self.week_args = {"meals": meals, "on_list": on_list}
+        return ShoppingAdvice(suggestions=[
+            PurchaseSuggestion(item="bananas", reason="you buy them most weeks", store="aldi"),
+            PurchaseSuggestion(item="egg noodles", reason="dup of a meal need", store="any"),
+            PurchaseSuggestion(item="paper towels", reason="running low", store="walmart")])
 
     def write_recipe(self, *, name, description, ingredients, prep_minutes, household_notes):
         from pantry_agent.models import Recipe

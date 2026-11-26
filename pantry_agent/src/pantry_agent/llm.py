@@ -53,6 +53,8 @@ RECIPE_SYSTEM = """You write home recipes for a household's planned meal. Use th
 (they're from their pantry), add amounts, and write clear steps a home cook can follow without looking
 anything up: one action per step, with times, temperatures and doneness cues."""
 
+WEEK_GROCERIES_SYSTEM = """You help a household plan next week's grocery order (ALDI pickup, with Walmart for anything ALDI lacks). Ingredients for the planned meals are handled separately, so don't repeat them. Suggest the other things they'll likely want for the week: regular buys that will run out before or during the week, breakfast, lunch and snack basics they usually keep around, and favourites from their history. Skip anything already on their list or still well stocked. Keep it to the useful few (at most 12), with a short reason each, in plain grocery-list wording."""
+
 SHOPPING_SYSTEM = """You help a household restock groceries. Suggest items they are likely out of or about to run out of, staples they buy regularly, and anything needed for accepted upcoming meals. Prefer the store they usually buy each item from."""
 
 
@@ -124,12 +126,13 @@ class Claude:
     # ---- planning ---------------------------------------------------------------
 
     def suggest_meals(self, *, pantry: str, preferences: str, recent_meals: str, slots: list[str],
-                      household_notes: str) -> MealPlan:
+                      household_notes: str, note: str = "") -> MealPlan:
         text = (
             f"<pantry>\n{pantry}\n</pantry>\n\n<preferences>\n{preferences}\n</preferences>\n\n"
             f"<household_notes>\n{household_notes or '(none)'}\n</household_notes>\n\n"
             f"<recent_meals>\n{recent_meals or '(none)'}\n</recent_meals>\n\n"
             "Open slots to fill:\n" + "\n".join(f"- {s}" for s in slots)
+            + (f"\n\n{note}" if note else "")
         )
         return self._parse(model=self.model, system=MEALS_SYSTEM, schema=MealPlan, effort="medium",
                            content=[{"type": "text", "text": text}])
@@ -140,6 +143,13 @@ class Claude:
                 + "\n".join(f"- {i}" for i in ingredients)
                 + f"\n\n<household_notes>\n{household_notes or '(none)'}\n</household_notes>")
         return self._parse(model=self.model, system=RECIPE_SYSTEM, schema=Recipe, effort="medium",
+                           content=[{"type": "text", "text": text}])
+
+    def week_groceries(self, *, pantry: str, preferences: str, meals: str, on_list: str) -> ShoppingAdvice:
+        text = (f"<pantry>\n{pantry}\n</pantry>\n\n<preferences>\n{preferences}\n</preferences>\n\n"
+                f"<meals_next_week>\n{meals or '(none)'}\n</meals_next_week>\n\n"
+                f"<already_on_the_list>\n{on_list or '(nothing)'}\n</already_on_the_list>")
+        return self._parse(model=self.model, system=WEEK_GROCERIES_SYSTEM, schema=ShoppingAdvice, effort="medium",
                            content=[{"type": "text", "text": text}])
 
     def shopping_advice(self, *, pantry: str, preferences: str, upcoming_meals: str) -> ShoppingAdvice:
