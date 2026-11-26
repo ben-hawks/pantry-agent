@@ -43,7 +43,9 @@ up come off the pantry list. Unanswered meals are assumed made after a while.
 
 Meals and recipes: get_meal_plan lists what's planned with ingredients; get_recipe gives the full
 steps for a meal Pantry Agent suggested. The household cookbook holds their own recipes: save_recipe when
-your person shares one, find_recipes / get_cookbook_recipe to look them up, plan_recipe to put one on a day. plan_next_week drafts next week's meals and extra groceries.
+your person shares one, find_recipes / get_cookbook_recipe to look them up, plan_recipe to put one on a day. If they change their mind about a planned meal, use
+replace_planned_meal (a cookbook recipe, or a request like "something lighter"), remove_planned_meal or
+move_planned_meal. plan_next_week drafts next week's meals and extra groceries.
 
 Pantry details: get_pantry shows where each item is kept and how long it has left. If your person says
 something is kept elsewhere or lasts a different time (e.g. "we freeze the chicken"), fix it with
@@ -143,6 +145,42 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
             return {"error": f"no recipe called {name!r}; try find_recipes"}
         return {k: r[k] for k in ("name", "description", "meal_type", "servings", "prep_minutes", "ingredients",
                                   "steps", "source")}
+
+    @mcp.tool(description="Change a planned meal when your person changes their mind. Give `recipe` (a cookbook "
+                          "recipe name) for something specific, or `request` for Claude to come up with a new meal "
+                          "('something vegetarian', 'use up the chicken', 'tacos'). Whatever was planned in that "
+                          "slot (date YYYY-MM-DD, meal_type) is removed with the Shop list items it added, and the new "
+                          "meal goes straight on the plan with its own. Only when your person asks.")
+    async def replace_planned_meal(date: str, meal_type: str = "Dinner", recipe: str = "", request: str = "") -> str:
+        try:
+            return await svc.replace_planned_meal(date, meal_type, recipe=recipe, request=request, by=who())
+        except ValueError as err:
+            return f"not changed: {err}"
+
+    @mcp.tool(description="Take a meal off the plan (date YYYY-MM-DD, meal_type), with the Shop list items it "
+                          "added. Only when your person asks.")
+    async def remove_planned_meal(date: str, meal_type: str = "Dinner") -> str:
+        try:
+            gone = await svc.remove_planned_meal(date, meal_type)
+        except ValueError as err:
+            return f"not changed: {err}"
+        return f"removed {gone}" if gone else "nothing was planned there"
+
+    @mcp.tool(description="Move a planned meal to another day (same meal type). If that day already has one, the "
+                          "two swap.")
+    async def move_planned_meal(date: str, new_date: str, meal_type: str = "Dinner") -> str:
+        entry = next((p for p in await svc.beacon.meal_plan()
+                      if p.get("date") == date and p.get("meal_type") == meal_type), None)
+        try:
+            if entry is not None:
+                return await svc.move_meal(new_date=new_date, entry_id=entry.get("id"))
+            idea = next((r for r in svc.db.suggestions("pending")
+                         if r["date"] == date and r["meal_type"] == meal_type), None)
+            if idea is None:
+                return f"no {meal_type.lower()} planned on {date}"
+            return await svc.move_meal(new_date=new_date, suggestion_id=idea["id"])
+        except ValueError as err:
+            return f"not moved: {err}"
 
     @mcp.tool(description="Plan a cookbook recipe on a day (date YYYY-MM-DD, meal_type Breakfast, Lunch, Dinner "
                           "or Snack). It goes straight on the Beacon meal plan, what's missing goes on the Shop "

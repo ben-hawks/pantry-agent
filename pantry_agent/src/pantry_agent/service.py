@@ -225,13 +225,14 @@ class PantryService:
     # ---- meals --------------------------------------------------------------
 
     async def suggest_meals(self, dates: list[str] | None = None, limit: int | None = None,
-                            note: str = "", notify_each: bool = True) -> list[int]:
+                            note: str = "", notify_each: bool = True,
+                            meal_types: list[str] | None = None) -> list[int]:
         today = date.today()
         self.db.expire_stale_suggestions(today.isoformat())
         dates = dates or [(today + timedelta(days=d)).isoformat() for d in range(1, self.s.plan_days_ahead + 1)]
         filled = await self.beacon.filled_slots(dates)
         pending = {(r["date"], r["meal_type"]) for r in self.db.suggestions("pending")}
-        open_slots = [f"{d} {mt}" for d in dates for mt in self.s.meal_types
+        open_slots = [f"{d} {mt}" for d in dates for mt in (meal_types or self.s.meal_types)
                       if (d, mt) not in filled and (d, mt) not in pending][: limit or self.s.suggestions_per_run]
         if not open_slots:
             log.info("no open meal slots on %s..%s", dates[0], dates[-1])
@@ -691,6 +692,72 @@ class PantryService:
             except Exception:
                 log.exception("notify.%s failed", svc)
         return True
+
+    def _drop_meal_needs(self, name: str) -> int:
+        """Take a dropped meal's ingredients back off the Shop list (if not bought yet)."""
+        n = 0
+        for r in self.db.shopping_items():
+            if r["source"] == "meal" and r["status"] in ("needed", "suggested") and \
+                    (r["why"] or "").startswith(f"for {name} ("):
+                self.db.update_shopping_item(r["id"], status="declined",
+                                             archived_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                n += 1
+        return n
+
+    async def remove_planned_meal(self, day: str, meal_type: str) -> str | None:
+        """Clear a slot: the Beacon entry, our record of it, any waiting idea for it, and the
+        Shop list items it brought. Returns the name of what was removed (None: nothing there)."""
+        try:
+            day = date.fromisoformat(day).isoformat()
+        except ValueError:
+            raise ValueError("date must be YYYY-MM-DD") from None
+        if meal_type not in self.MEAL_TYPES:
+            raise ValueError(f"meal_type must be one of: {', '.join(self.MEAL_TYPES)}")
+        removed = None
+        for entry in [p for p in await self.beacon.meal_plan() if p.get("date") == day and p.get("meal_type") == meal_type]:
+            await self.beacon.remove_meal(entry.get("id"))
+            removed = entry.get("name")
+            for r in self.db.suggestions("accepted"):
+                if r["beacon_entry_id"] and r["beacon_entry_id"] == entry.get("id"):
+                    # 'expired', not 'rejected': changing plans isn't a vote against the meal
+                    self.db.decide_suggestion(r["id"], "expired")
+            self._drop_meal_needs(entry.get("name") or "")
+        for r in self.db.suggestions("pending"):
+            if r["date"] == day and r["meal_type"] == meal_type:
+                self.db.decide_suggestion(r["id"], "expired")
+                removed = removed or r["name"]
+        await self.publish_sensors()
+        return removed
+
+    async def replace_planned_meal(self, day: str, meal_type: str = "Dinner", *, recipe: str = "",
+                                   request: str = "", by: str = "") -> str:
+        """Swap what's planned in a slot for a cookbook recipe, or for something new Claude comes
+        up with from the request ("something vegetarian", "use the salmon"). The new meal goes
+        straight on the plan, since a person asked for it."""
+        if not recipe.strip() and not request.strip():
+            raise ValueError("say which cookbook recipe to use, or what you'd like instead")
+        saved = None
+        if recipe.strip():
+            saved = self.db.cookbook_recipe(name=recipe) or next(iter(self.db.cookbook(recipe)), None)
+            if saved is None:
+                raise ValueError(f"no cookbook recipe called {recipe!r}")
+        old = await self.remove_planned_meal(day, meal_type)
+        was = f" (instead of {old})" if old else ""
+        if saved:
+            _, msg = await self.plan_recipe(saved["id"], day, meal_type, by=by)
+            return msg + was
+        ids = await self.suggest_meals(dates=[date.fromisoformat(day).isoformat()], limit=1, notify_each=False,
+                                       meal_types=[meal_type],
+                                       note=f"The household asked for this instead{was}: {request.strip()}")
+        if not ids:
+            raise ValueError("couldn't come up with a meal for that slot; try again or pick a cookbook recipe")
+        sid = ids[0]
+        if by:
+            self.db.vote(sid, by, True, f"asked for: {request.strip()[:80]}")
+        await self.decide(sid, True)
+        _, idea = self.db.get_suggestion(sid)
+        need = f"; added to the Shop list: {', '.join(idea.missing_items)}" if idea.missing_items else ""
+        return f"{idea.name} is on the plan for {meal_type.lower()} {_day(idea.date)}{was}{need}"
 
     async def move_meal(self, *, new_date: str, suggestion_id: int | None = None,
                         entry_id: str | None = None) -> str:

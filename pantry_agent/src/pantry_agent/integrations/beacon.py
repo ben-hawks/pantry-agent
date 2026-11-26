@@ -141,6 +141,15 @@ class BeaconClient:
                 return True
         return False
 
+    async def remove_meal(self, entry_id: str) -> bool:
+        """Take an entry off the plan. False if it was already gone."""
+        plan = await self.meal_plan()
+        kept = [p for p in plan if p.get("id") != entry_id]
+        if len(kept) == len(plan):
+            return False
+        await self._put(MEAL_PLAN_KEY, kept)
+        return True
+
     async def move_meal(self, entry_id: str, new_date: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """Move a plan entry to another day. If that day already has the same meal type,
         the two swap days (Beacon keeps one entry per slot). Returns (moved entry, swapped
