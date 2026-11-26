@@ -14,7 +14,7 @@ from urllib.parse import quote
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from . import ui
@@ -159,7 +159,9 @@ def _meal_card(svc: PantryService, row, status_by_name: dict[str, str], today: d
       <div class="chips">{"".join(chips)}</div>{buy}{votes}
       <div class="actions">
         <a class="btn ghost" href="recipes/{sid}">Recipe</a>
-        <form method="post" action="suggestions/{sid}/reject?next="><button class="ghost">Not this</button></form>
+        <a class="btn ghost" href="change?date={idea.date}&amp;meal_type={idea.meal_type}">Change…</a>
+        <form method="post" action="suggestions/{sid}/skip?next="><button class="ghost" title="Not this time; it can be suggested again">Skip</button></form>
+        <form method="post" action="suggestions/{sid}/reject?next="><button class="ghost" title="Don't suggest it again">Not for us</button></form>
         <form method="post" action="suggestions/{sid}/accept?next="><button class="primary">Add to Beacon</button></form>
       </div></article>"""
 
@@ -190,7 +192,8 @@ async def _week(svc: PantryService, today: date) -> str:
             f'<div class="slot{" idea" if is_idea else ""}" '
             + (f'data-sid="{sid}"' if is_idea else f'data-entry="{e(eid or "")}"')
             + f' title="Drag to another day"><span class="t">{e(mt)}{" · idea" if is_idea else ""}</span>'
-            + (f'<a href="recipes/{sid}" draggable="false">{e(name)}</a>' if sid else e(name)) + "</div>"
+            + (f'<a href="recipes/{sid}" draggable="false">{e(name)}</a>' if sid else
+               f'<a href="change?date={k}&amp;meal_type={e(mt)}" draggable="false">{e(name)}</a>') + "</div>"
             for _, mt, name, sid, is_idea, eid in slots) or '<p class="muted">Nothing planned</p>'
         label = ui.friendly_date(k, today) if 0 <= (d - today).days < 2 else d.strftime("%a ") + str(d.day)
         cls = "day" + (" today" if d == today else "") + (" past" if past else "")
@@ -731,6 +734,58 @@ def _cookbook_recipe_page(r: dict, note: str = "") -> str:
         <button class="ghost">Delete</button></form></div>"""
 
 
+async def _change_page(svc: PantryService, day: str, meal_type: str, note: str = "") -> str:
+    """One meal slot: swap it (cookbook or ask Claude), move it, skip it, or say not for us."""
+    today = date.today()
+    current, sid, pending = None, None, False
+    try:
+        current = next((p for p in await svc.beacon.meal_plan()
+                        if p.get("date") == day and p.get("meal_type") == meal_type), None)
+    except Exception:
+        current = None
+    if current is not None:
+        sid = next((r["id"] for r in svc.db.suggestions("accepted") if r["beacon_entry_id"] == current.get("id")), None)
+        name = current.get("name") or "(unnamed)"
+    else:
+        idea = next((r for r in svc.db.suggestions("pending") if r["date"] == day and r["meal_type"] == meal_type), None)
+        sid, pending, name = (idea["id"], True, idea["name"]) if idea else (None, False, None)
+    when = f"{ui.friendly_date(day, today)} · {meal_type}"
+    hidden = f'<input type="hidden" name="date" value="{e(day)}"><input type="hidden" name="meal_type" value="{e(meal_type)}">'
+    recipes = "".join(f'<option value="{e(r["name"])}">{e(r["name"])}</option>' for r in svc.db.cookbook())
+    head = (f'<h2 style="margin-top:6px">{e(name)}</h2><p class="muted">{e(when)}'
+            + (" · idea, not on the plan yet" if pending else "") + "</p>"
+            + (f'<p><a href="recipes/{sid}">See the recipe</a></p>' if sid else "")) if name else \
+        f'<h2 style="margin-top:6px">Nothing planned</h2><p class="muted">{e(when)}</p>'
+    swap_cookbook = (f'<form method="post" action="change/replace" class="row">{hidden}'
+                     f'<select name="recipe" class="field" style="flex:1;min-width:0">{recipes}</select>'
+                     f'<button class="primary small" data-busy="Planning…">Use this</button></form>') if recipes else \
+        '<p class="muted">Your cookbook is empty. <a href="cookbook/new">Add a recipe</a></p>'
+    keep = ""
+    if name:
+        keep = f"""<section class="card"><h3>Not this time</h3>
+          <form method="post" action="change/move" class="row plan">{hidden}
+            <input type="date" name="new_date" required min="{today.isoformat()}" aria-label="New day">
+            <button class="small">Move it</button></form>
+          <form method="post" action="change/skip" class="choice">{hidden}
+            <button class="ghost">Skip this day</button>
+            <span class="muted small-note">Off the plan, but it can still be suggested another time.</span></form>
+          {f'<form method="post" action="suggestions/{sid}/reject?next=" class="choice"><button class="ghost">Not for us</button><span class="muted small-note">Don\'t suggest it again.</span></form>' if pending else ""}
+        </section>"""
+    return f"""<p style="margin-top:12px"><a href="./">&larr; Meals</a></p>
+      {f'<div class="card" style="border-color:var(--bad)">{e(note)}</div>' if note else ""}
+      {head}
+      <section class="card"><h3>{"Swap it for" if name else "Plan something"}</h3>
+        <p class="muted small-note" style="margin-top:0">From your cookbook</p>{swap_cookbook}
+        <p class="muted small-note">Or ask Claude for something else</p>
+        <form method="post" action="change/replace" class="row">{hidden}
+          <input name="request" required class="field" placeholder="e.g. something vegetarian, use the chicken"
+            style="flex:1;min-width:0">
+          <button class="primary small" data-busy="Asking Claude…">Ask</button></form>
+        <p class="muted small-note">The new meal goes straight on the plan, and the Shop list follows: the old meal's
+          ingredients come off and the new one's go on.</p></section>
+      {keep}"""
+
+
 def _recipe_page(svc: PantryService, sid: int) -> str | None:
     found = svc.db.get_suggestion(sid)
     if not found:
@@ -765,6 +820,7 @@ def _recipe_page(svc: PantryService, sid: int) -> str | None:
       <div class="row noprint" style="margin-top:10px"><button id="cook" class="primary">\U0001F373 Cook mode</button>
         <button type="button" onclick="print()" class="ghost">Print</button>
         <form method="post" action="{sid}/save"><button class="ghost">\U0001F4D6 Save to cookbook</button></form>
+        {f'<a class="btn ghost" href="../change?date={idea.date}&amp;meal_type={idea.meal_type}">Change this meal…</a>' if row["status"] in ("pending", "accepted") else ""}
         <span id="cooknote" class="muted"></span></div></div>
       <div class="recipe" style="margin-top:14px">
         <div class="card ingredients"><h2 style="margin-top:0">Ingredients</h2>{ingredients or '<p class="muted">None listed.</p>'}</div>
@@ -1070,6 +1126,68 @@ def create_app(svc: PantryService) -> FastAPI:
     async def accept(request: Request, sid: int):
         await svc.decide(sid, True)
         return back(request)
+
+    @app.post("/suggestions/{sid}/skip")
+    async def skip(request: Request, sid: int):
+        """Not this time: neutral (no dislike learned), unlike reject."""
+        found = svc.db.get_suggestion(sid)
+        if found and found[0]["status"] == "pending":
+            svc.db.decide_suggestion(sid, "expired")
+            await svc.publish_sensors()
+        return back(request)
+
+    def slot(day: str, meal_type: str) -> tuple[str, str] | None:
+        try:
+            day = date.fromisoformat(day).isoformat()
+        except ValueError:
+            return None
+        return (day, meal_type) if meal_type in svc.MEAL_TYPES else None
+
+    @app.get("/change", response_class=HTMLResponse)
+    async def change(date_: str = Query("", alias="date"), meal_type: str = "Dinner", err: str = ""):
+        s = slot(date_, meal_type)
+        if s is None:
+            return HTMLResponse(ui.bare_page("Not found", "<p>Pick a meal from the Meals tab.</p>"), 404)
+        return HTMLResponse(ui.layout("Pantry · Change a meal", "", await _change_page(svc, *s, err[:300])))
+
+    def back_to_change(request: Request, s, err: str):
+        return to(request, f"change?date={s[0]}&meal_type={s[1]}&err={quote(err)}")
+
+    @app.post("/change/replace")
+    async def change_replace(request: Request, date_: str = Form(..., alias="date"), meal_type: str = Form(...),
+                             recipe: str = Form(""), request_text: str = Form("", alias="request")):
+        s = slot(date_, meal_type)
+        if s is None:
+            return to(request, "")
+        try:
+            await svc.replace_planned_meal(*s, recipe=recipe, request=request_text)
+        except ValueError as err:
+            return back_to_change(request, s, f"Not changed: {err}")
+        return to(request, "")
+
+    @app.post("/change/skip")
+    async def change_skip(request: Request, date_: str = Form(..., alias="date"), meal_type: str = Form(...)):
+        s = slot(date_, meal_type)
+        if s is not None:
+            await svc.remove_planned_meal(*s)
+        return to(request, "")
+
+    @app.post("/change/move")
+    async def change_move(request: Request, date_: str = Form(..., alias="date"), meal_type: str = Form(...),
+                          new_date: str = Form(...)):
+        s = slot(date_, meal_type)
+        if s is None:
+            return to(request, "")
+        entry = next((p for p in await svc.beacon.meal_plan() if p.get("date") == s[0] and p.get("meal_type") == s[1]), None)
+        idea = next((r for r in svc.db.suggestions("pending") if r["date"] == s[0] and r["meal_type"] == s[1]), None)
+        try:
+            if entry is not None:
+                await svc.move_meal(new_date=new_date, entry_id=entry.get("id"))
+            elif idea is not None:
+                await svc.move_meal(new_date=new_date, suggestion_id=idea["id"])
+        except ValueError as err:
+            return back_to_change(request, s, f"Not moved: {err}")
+        return to(request, "")
 
     @app.post("/suggestions/{sid}/reject")
     async def reject(request: Request, sid: int):

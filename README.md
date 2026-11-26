@@ -82,7 +82,13 @@ Saved recipes also go into Beacon's recipe box.
 - Claude compares the ingredients with the pantry, so what's missing goes on the Shop list, and the amounts it uses (e.g. 1 of your 3 lb of beef) come off when you confirm it was made.
 - A day that already has that meal is left alone.
 
-**Changed your mind?** Tell your Claude. `replace_planned_meal` swaps a planned meal for a cookbook recipe ("make Thursday the lasagna instead") or for something new from your request ("something vegetarian on Friday"); the old meal's Shop list items come off and the new one's go on. `remove_planned_meal` and `move_planned_meal` do what they say. Replaced meals don't count as dislikes.
+**Changed your mind?** In the panel, **Change…** on a meal idea, or on a planned meal's recipe page, opens that day's meal:
+- **Swap it** for a cookbook recipe, or **Ask** Claude for something else ("something vegetarian").
+- **Move it** to another day.
+- **Skip this day:** off the plan, and it can still be suggested another time.
+- **Not for us** (ideas only): don't suggest it again.
+
+Meal idea cards also have one-tap **Skip** (neutral) and **Not for us** (a dislike) buttons. Meals added directly in Beacon open the same page from the week strip. Or tell your Claude. `replace_planned_meal` swaps a planned meal for a cookbook recipe ("make Thursday the lasagna instead") or for something new from your request ("something vegetarian on Friday"); the old meal's Shop list items come off and the new one's go on. `remove_planned_meal` and `move_planned_meal` do what they say. Replaced meals don't count as dislikes.
 
 When Claude suggests meals it sees your cookbook, and when it picks one of your recipes it uses your version rather than writing a new one. Your Claude has `find_recipes`, `get_cookbook_recipe`, `plan_recipe` and `save_meal_to_cookbook` too.
 
