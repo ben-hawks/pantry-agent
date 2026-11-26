@@ -100,6 +100,25 @@ class MealPlan(BaseModel):
     ideas: list[MealIdea]
 
 
+class MenuIdea(BaseModel):
+    """A meal idea before its recipe is written (planning a week in one request stays quick)."""
+    name: str = Field(description="Short meal name for a calendar, e.g. 'Sheet-pan chicken fajitas'.")
+    meal_type: Literal["Breakfast", "Lunch", "Dinner", "Snack"]
+    date: str = Field(description="YYYY-MM-DD of the open slot this idea fills.")
+    description: str = Field(description="One or two sentences on what it is and why it fits now.")
+    ingredients: list[str] = Field(description="The main ingredients, short lines; amounts come with the recipe.")
+    uses_pantry_items: list[str] = Field(description="Canonical pantry product names this uses, especially expiring ones.")
+    missing_items: list[str] = Field(description="Ingredients not in the pantry that would need buying.")
+    uses_up: list[str] = Field(description=(
+        "The pantry items this meal finishes completely, copied exactly from the pantry list. Leave out "
+        "anything it only uses some of: rice, spices, sauces, oils, a few eggs from a carton."))
+    prep_minutes: int
+
+
+class MenuPlan(BaseModel):
+    ideas: list[MenuIdea]
+
+
 class PurchaseSuggestion(BaseModel):
     item: str
     reason: str = Field(description="Why: running low, upcoming meals, or a frequently liked item.")

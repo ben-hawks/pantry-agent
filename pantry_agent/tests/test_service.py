@@ -32,15 +32,14 @@ class FakeClaude:
                               shelf_life_days=row(n)[3], opened_shelf_life_days=None, servings_per_unit=None)
             for n in raw_names])
 
-    def suggest_meals(self, *, pantry, preferences, recent_meals, slots, household_notes, note=""):
+    def plan_menu(self, *, pantry, preferences, recent_meals, slots, household_notes, note=""):
+        from pantry_agent.models import MenuIdea, MenuPlan
         self.meal_prompt = pantry
         self.meal_note, self.meal_slots = note, slots
         d, mt = slots[0].split(" ")
-        return MealPlan(ideas=[MealIdea(name="Mushroom stroganoff", meal_type=mt, date=d, description="Uses mushrooms.",
-                                        ingredients=["8 oz mushrooms", "egg noodles"], uses_pantry_items=["baby bella mushrooms"],
-                                        missing_items=["egg noodles"], prep_minutes=30, servings=2,
-                                        steps=["Boil the noodles.", "Brown the mushrooms in butter, 6-8 min.",
-                                               "Stir in sour cream and toss with the noodles."])])
+        return MenuPlan(ideas=[MenuIdea(name="Mushroom stroganoff", meal_type=mt, date=d, description="Uses mushrooms.",
+                                        ingredients=["mushrooms", "egg noodles"], uses_pantry_items=["baby bella mushrooms"],
+                                        missing_items=["egg noodles"], uses_up=[], prep_minutes=30)])
 
     def week_groceries(self, *, pantry, preferences, meals, on_list):
         from pantry_agent.models import PurchaseSuggestion, ShoppingAdvice
@@ -53,6 +52,10 @@ class FakeClaude:
     def write_recipe(self, *, name, description, ingredients, prep_minutes, household_notes):
         from pantry_agent.models import Recipe
         self.recipes_written = getattr(self, "recipes_written", []) + [name]
+        if name == "Mushroom stroganoff":
+            return Recipe(servings=2, ingredients=["8 oz mushrooms", "egg noodles"],
+                          steps=["Boil the noodles.", "Brown the mushrooms in butter, 6-8 min.",
+                                 "Stir in sour cream and toss with the noodles."])
         return Recipe(servings=3, ingredients=[f"{i} (measured)" for i in ingredients],
                       steps=[f"Prepare {name.lower()}.", "Serve hot."])
 

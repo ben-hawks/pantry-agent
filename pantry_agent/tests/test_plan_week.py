@@ -99,3 +99,12 @@ async def test_accepting_a_meal_promotes_a_matching_suggestion(svc):  # noqa: F8
     await svc.decide(sid, accept=True)
     [n] = svc.cart_list()["aldi"]["to_add"]
     assert n["name"] == "egg noodles" and n["why"].startswith("for Stroganoff") and svc.cart_list()["suggested"] == []
+
+
+async def test_a_failed_recipe_keeps_the_idea(svc):  # noqa: F811
+    def boom(**kw):
+        raise TimeoutError("slow")
+    svc.claude.write_recipe = boom
+    [sid] = await svc.suggest_meals()
+    _, idea = svc.db.get_suggestion(sid)
+    assert idea.name == "Mushroom stroganoff" and idea.steps == [] and idea.missing_items == ["egg noodles"]

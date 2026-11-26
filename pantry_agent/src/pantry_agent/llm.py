@@ -14,7 +14,7 @@ from typing import TypeVar
 import anthropic
 from pydantic import BaseModel
 
-from .models import ExtractedReceipt, MealPlan, NormalizedBatch, Recipe, ShoppingAdvice
+from .models import ExtractedReceipt, MenuPlan, NormalizedBatch, Recipe, ShoppingAdvice
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -45,12 +45,11 @@ Priorities, in order:
 Fill exactly the open slots you are given, one idea per slot.
 For each idea, list in uses_up only the pantry items the meal finishes completely, by their exact pantry
 names; items it uses part of stay out, since the household will still have them afterwards.
-Write each idea as a complete, reliable recipe: ingredients with amounts for the stated servings (the
-household's usual number, 2-4 unless their notes say otherwise), and clear steps a home cook can follow
-without looking anything up."""
+This is the menu: give each idea's main ingredients without amounts. Full recipes are written next."""
 
 RECIPE_SYSTEM = """You write home recipes for a household's planned meal. Use the ingredients they listed
-(they're from their pantry), add amounts, and write clear steps a home cook can follow without looking
+(they're from their pantry), add amounts for the household's usual number of servings (2-4 unless their
+notes say otherwise), and write clear steps a home cook can follow without looking
 anything up: one action per step, with times, temperatures and doneness cues."""
 
 WEEK_GROCERIES_SYSTEM = """You help a household plan next week's grocery order (ALDI pickup, with Walmart for anything ALDI lacks). Ingredients for the planned meals are handled separately, so don't repeat them. Suggest the other things they'll likely want for the week: regular buys that will run out before or during the week, breakfast, lunch and snack basics they usually keep around, and favourites from their history. Skip anything already on their list or still well stocked. Keep it to the useful few (at most 12), with a short reason each, in plain grocery-list wording."""
@@ -69,8 +68,10 @@ class Claude:
         self.extraction_model = extraction_model
 
     def _parse(self, *, model: str, system: str, content: list[dict], schema: type[T],
-               effort: str, max_tokens: int = 16000) -> T:
-        resp = self.client.beta.messages.parse(
+               effort: str, max_tokens: int = 16000, timeout: float = 300) -> T:
+        # A per-request timeout: the SDK default (10 min) times its retries made a stuck job spin for ages.
+        log.info("claude %s %s: asking", model, schema.__name__)
+        resp = self.client.with_options(timeout=timeout, max_retries=2).beta.messages.parse(
             model=model,
             max_tokens=max_tokens,
             system=system,
@@ -125,8 +126,8 @@ class Claude:
 
     # ---- planning ---------------------------------------------------------------
 
-    def suggest_meals(self, *, pantry: str, preferences: str, recent_meals: str, slots: list[str],
-                      household_notes: str, note: str = "") -> MealPlan:
+    def plan_menu(self, *, pantry: str, preferences: str, recent_meals: str, slots: list[str],
+                  household_notes: str, note: str = "") -> MenuPlan:
         text = (
             f"<pantry>\n{pantry}\n</pantry>\n\n<preferences>\n{preferences}\n</preferences>\n\n"
             f"<household_notes>\n{household_notes or '(none)'}\n</household_notes>\n\n"
@@ -134,8 +135,8 @@ class Claude:
             "Open slots to fill:\n" + "\n".join(f"- {s}" for s in slots)
             + (f"\n\n{note}" if note else "")
         )
-        return self._parse(model=self.model, system=MEALS_SYSTEM, schema=MealPlan, effort="medium",
-                           content=[{"type": "text", "text": text}])
+        return self._parse(model=self.model, system=MEALS_SYSTEM, schema=MenuPlan, effort="medium",
+                           content=[{"type": "text", "text": text}], timeout=300)
 
     def write_recipe(self, *, name: str, description: str, ingredients: list[str], prep_minutes: int,
                      household_notes: str) -> Recipe:
@@ -143,7 +144,7 @@ class Claude:
                 + "\n".join(f"- {i}" for i in ingredients)
                 + f"\n\n<household_notes>\n{household_notes or '(none)'}\n</household_notes>")
         return self._parse(model=self.model, system=RECIPE_SYSTEM, schema=Recipe, effort="medium",
-                           content=[{"type": "text", "text": text}])
+                           content=[{"type": "text", "text": text}], timeout=240)
 
     def week_groceries(self, *, pantry: str, preferences: str, meals: str, on_list: str) -> ShoppingAdvice:
         text = (f"<pantry>\n{pantry}\n</pantry>\n\n<preferences>\n{preferences}\n</preferences>\n\n"

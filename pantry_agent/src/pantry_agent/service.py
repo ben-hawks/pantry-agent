@@ -232,18 +232,22 @@ class PantryService:
             log.info("no open meal slots on %s..%s", dates[0], dates[-1])
             return []
         items = self.pantry()
-        plan = await asyncio.to_thread(
-            self.claude.suggest_meals, pantry=pantry_summary(items),
+        log.info("suggest: planning %d meal(s) for %s", len(open_slots), ", ".join(open_slots))
+        menu = await asyncio.to_thread(
+            self.claude.plan_menu, pantry=pantry_summary(items),
             preferences=preferences.preference_summary(self.db, items),
             recent_meals=preferences.recent_meals(self.db), slots=open_slots,
             household_notes=self.s.household_notes, note=note)
-        wanted = {tuple(s.split(" ", 1)) for s in open_slots}
+        wanted, chosen = {tuple(s.split(" ", 1)) for s in open_slots}, []
+        for m in menu.ideas:  # one idea per requested slot
+            if (m.date, m.meal_type) in wanted:
+                wanted.discard((m.date, m.meal_type))
+                chosen.append(m)
+            else:
+                log.info("ignoring idea for an unrequested slot: %s %s", m.date, m.meal_type)
+        log.info("suggest: menu ready (%s); writing recipes", "; ".join(m.name for m in chosen))
         ids = []
-        for idea in plan.ideas:
-            if (idea.date, idea.meal_type) not in wanted:
-                log.info("ignoring idea for an unrequested slot: %s %s", idea.date, idea.meal_type)
-                continue
-            wanted.discard((idea.date, idea.meal_type))
+        for idea in await self._with_recipes(chosen):
             sid = self.db.add_suggestion(idea)
             ids.append(sid)
             if not notify_each:
@@ -256,8 +260,29 @@ class PantryService:
                 actions=[{"action": f"{ACTION_PREFIX}ACCEPT_{sid}", "title": "Add to Beacon"},
                          {"action": f"{ACTION_PREFIX}REJECT_{sid}", "title": "Not this"}],
                 tag=f"pantry-meal-{sid}")
+        log.info("suggest: %d idea(s) saved", len(ids))
         await self.publish_sensors()
         return ids
+
+    async def _with_recipes(self, menu: list, parallel: int = 4) -> list[MealIdea]:
+        """Write each menu idea's recipe, a few at a time. An idea whose recipe fails is kept
+        without one; its recipe is written when it's opened or accepted."""
+        gate = asyncio.Semaphore(parallel)
+
+        async def one(m) -> MealIdea:
+            async with gate:
+                try:
+                    r = await asyncio.to_thread(
+                        self.claude.write_recipe, name=m.name, description=m.description,
+                        ingredients=m.ingredients, prep_minutes=m.prep_minutes,
+                        household_notes=self.s.household_notes)
+                except Exception as err:
+                    log.warning("recipe for %s failed (%s); it'll be written when opened", m.name, err)
+                    return MealIdea(**m.model_dump(), servings=0, steps=[])
+                return MealIdea(**{**m.model_dump(), "ingredients": r.ingredients}, servings=r.servings,
+                                steps=r.steps)
+
+        return list(await asyncio.gather(*(one(m) for m in menu)))
 
     async def decide(self, sid: int, accept: bool) -> str:
         found = self.db.get_suggestion(sid)

@@ -53,7 +53,7 @@ async def test_accepting_puts_steps_in_beacon_notes(svc):  # noqa: F811
         "3. Stir in sour cream and toss with the noodles.")
     [recipe] = svc.beacon_store["beacon_recipes"]["recipes"]
     assert recipe["ingredients"] == ["8 oz mushrooms", "egg noodles"]  # Beacon's "add to grocery list"
-    assert not getattr(svc.claude, "recipes_written", [])  # already had a recipe: no extra Claude call
+    assert svc.claude.recipes_written == ["Mushroom stroganoff"]  # written once when suggested, not again on accept
 
 
 async def test_older_idea_gets_a_recipe_on_demand_and_beacon_is_refreshed(svc):  # noqa: F811
