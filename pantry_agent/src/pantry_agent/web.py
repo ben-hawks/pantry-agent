@@ -64,7 +64,7 @@ def _summary(svc: PantryService, items: list[PantryItem], today: date, base: str
         pills.append(("settings", "⚠️", f"<b>{len(alerts)}</b> need{'s' if len(alerts) == 1 else ''} attention", "bad"))
     if n := sum(1 for i in items if i.is_food and i.status == "use_soon"):
         pills.append(("pantry?f=use_soon", "⏳", f"<b>{n}</b> to use soon", "warn"))
-    if n := sum(1 for r in svc.db.shopping_items() if r["status"] == "needed"):
+    if n := sum(1 for r in svc.db.shopping_items() if r["status"] == "needed" and r["store"] in svc.CART_STORES):
         pills.append(("shop", "\U0001F6D2", f"<b>{n}</b> to add to the cart", "warn" if svc.cart_nudge() else ""))
     elif n := len(restock_candidates(items)):
         pills.append(("shop", "\U0001F6D2", f"<b>{n}</b> to restock", ""))
@@ -225,6 +225,15 @@ DAY_NAME = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thurs
             "sat": "Saturday", "sun": "Sunday"}
 RESULT_LABEL = {"added": ("✓ in the cart", "fresh"), "not_found": ("not found", "use_soon"),
                 "skipped": ("skipped", "muted")}
+STORE_NAMES = {"aldi": "ALDI", "walmart": "Walmart", "costco": "Costco"}
+
+
+def _move_menu(r) -> str:
+    """'Move' to another store's list (remembered for that item)."""
+    others = "".join(f'<button name="store" value="{k}" class="small ghost">{v}</button>'
+                     for k, v in STORE_NAMES.items() if k != r["store"])
+    return (f'<details class="move"><summary class="btn small ghost">Move</summary>'
+            f'<form method="post" action="shop/{r["id"]}/move?next=shop" class="row">{others}</form></details>')
 
 
 def _shop_item(r) -> str:
@@ -232,12 +241,16 @@ def _shop_item(r) -> str:
     meta = [f"{_qty(r['quantity'])} × {e(term)}"] + [e(x) for x in (r["why"], r["note"]) if x]
     act = f'shop/{r["id"]}?next=shop'
     if r["status"] == "needed":
-        miss = "Not at ALDI" if r["store"] == "aldi" else "Not found"
-        buttons = (f'<form method="post" action="{act}"><button name="result" value="skipped" class="small ghost">Skip</button></form>'
+        miss = {"aldi": "Not at ALDI", "costco": "Not there"}.get(r["store"], "Not found")
+        got = "Got it" if r["store"] == "costco" else "In cart"
+        buttons = (_move_menu(r) +
+                   f'<form method="post" action="{act}"><button name="result" value="skipped" class="small ghost">Skip</button></form>'
                    f'<form method="post" action="{act}"><button name="result" value="not_found" class="small ghost">{miss}</button></form>'
-                   f'<form method="post" action="{act}"><button name="result" value="added" class="small primary">In cart</button></form>')
+                   f'<form method="post" action="{act}"><button name="result" value="added" class="small primary">{got}</button></form>')
     else:
         label, cls = RESULT_LABEL[r["status"]]
+        if r["status"] == "added" and r["store"] == "costco":
+            label = "✓ got it"
         buttons = (f'<span class="made {cls}" style="margin-right:auto">{label}</span>'
                    f'<form method="post" action="{act}"><button name="result" value="needed" class="small ghost">Undo</button></form>')
     return (f'<div class="card item shop {r["status"]}"><div><div class="name">{e(r["name"])}</div>'
@@ -258,7 +271,8 @@ def _shop_page(svc: PantryService) -> str:
     rows = svc.db.shopping_items()
     o = svc.s.shopping
     groups = []
-    for store, title, sub, url in [("aldi", "ALDI", "pickup", o.aldi_url), ("walmart", "Walmart", "the rest", o.walmart_url)]:
+    for store, title, sub, url in [("aldi", "ALDI", "pickup", o.aldi_url), ("walmart", "Walmart", "the rest", o.walmart_url),
+                                   ("costco", "Costco", "in store", "https://www.costco.com")]:
         mine = [r for r in rows if r["store"] == store and r["status"] not in ("skipped", "suggested")]
         todo = sum(1 for r in mine if r["status"] == "needed")
         body = "".join(_shop_item(r) for r in sorted(mine, key=lambda r: (r["status"] != "needed", r["name"].lower()))) \
@@ -270,18 +284,28 @@ def _shop_page(svc: PantryService) -> str:
     if skipped:
         groups.append(f'<details class="group"><summary class="muted">Skipped ({len(skipped)})</summary>'
                       f'<div class="items">{"".join(_shop_item(r) for r in skipped)}</div></details>')
-    suggested = [r for r in rows if r["status"] == "suggested"]
-    if suggested:
-        cards = "".join(
+    def suggestion_cards(items):
+        return "".join(
             f'<div class="card item shop suggested"><div><div class="name">{e(r["name"])}</div>'
-            f'<div class="meta">{" · ".join(e(x) for x in (r["why"], "ALDI" if r["store"] == "aldi" else "Walmart") if x)}</div></div>'
+            f'<div class="meta">{" · ".join(e(x) for x in (r["why"], STORE_NAMES.get(r["store"], r["store"])) if x)}</div></div>'
             f'<div class="acts"><form method="post" action="shop/{r["id"]}/answer?next=shop"><button name="accept" value="0" class="small ghost">No thanks</button></form>'
             f'<form method="post" action="shop/{r["id"]}/answer?next=shop"><button name="accept" value="1" class="small primary">Add</button></form></div></div>'
-            for r in suggested)
+            for r in items)
+
+    suggested = [r for r in rows if r["status"] == "suggested" and r["source"] != "deal"]
+    deals = [r for r in rows if r["status"] == "suggested" and r["source"] == "deal"]
+    if suggested:
         groups.insert(0, f'<section class="group"><div class="spread"><h2>✨ Suggested for next week <span class="muted">({len(suggested)})</span></h2>'
-                         f'<form method="post" action="shop/suggestions/accept-all?next=shop"><button class="small">Add all</button></form></div>'
-                         f'<div class="items">{cards}</div></section>')
-    todo = sum(1 for r in rows if r["status"] == "needed")
+                         f'<form method="post" action="shop/suggestions/accept-all?next=shop&amp;kind=plan"><button class="small">Add all</button></form></div>'
+                         f'<div class="items">{suggestion_cards(suggested)}</div></section>')
+    if deals:
+        groups.insert(0, f'<section class="group"><div class="spread"><h2>\U0001F4B0 Deals this week <span class="muted">({len(deals)})</span></h2>'
+                         f'<form method="post" action="shop/suggestions/accept-all?next=shop&amp;kind=deal"><button class="small">Add all</button></form></div>'
+                         f'<div class="items">{suggestion_cards(deals)}</div></section>')
+    elif not svc.s.shopping.postal_code.strip():
+        groups.insert(0, '<p class="muted">\U0001F4B0 Set <code>shopping.postal_code</code> (your ZIP) in the add-on options '
+                         'to get this week\'s ALDI, Walmart and Costco deals here.</p>')
+    todo = sum(1 for r in rows if r["status"] == "needed" and r["store"] in svc.CART_STORES)
     prompt = svc.cart_prompt()
     reminder = ("Weekly reminder: off" if o.reminder_day == "off" else
                 f"Weekly reminder: {DAY_NAME[o.reminder_day]}s at {e(o.reminder_at)}")
@@ -296,6 +320,7 @@ def _shop_page(svc: PantryService) -> str:
           '<div class="card cta"><p class="muted" style="margin:0">Nothing left to add. ✨</p></div>'
     return f"""<div class="spread"><h2>This week's cart</h2>
         <div class="row">{_job_button(svc, "plan_week", "\U0001F5D3️ Plan next week", "Planning next week…", "small", "shop")}
+        {_job_button(svc, "deals", "\U0001F4B0 Check deals", "Reading the weekly ads…", "small", "shop") if svc.s.shopping.postal_code.strip() else ""}
         <a class="btn small" href="scan?mode=shop">\U0001F4F7 Scan</a>
         <form method="post" action="shop/refresh?next=shop"><button class="small">↻ Refresh list</button></form></div></div>
       <div id="list">{cta}{"".join(groups)}</div>
@@ -742,9 +767,15 @@ def create_app(svc: PantryService) -> FastAPI:
 
     @app.post("/shop/suggestions/accept-all")
     async def shop_accept_all(request: Request):
+        kind = request.query_params.get("kind", "")
         for r in svc.db.shopping_items():
-            if r["status"] == "suggested":
+            if r["status"] == "suggested" and (not kind or (r["source"] == "deal") == (kind == "deal")):
                 svc.answer_grocery_suggestion(r["id"], True)
+        return back(request)
+
+    @app.post("/shop/{item_id}/move")
+    async def shop_move(request: Request, item_id: int, store: str = Form(...)):
+        svc.move_shopping_item(item_id, store)
         return back(request)
 
     @app.post("/shop/{item_id}/answer")
@@ -945,7 +976,8 @@ def create_app(svc: PantryService) -> FastAPI:
         _background(svc, "scans", svc.ingest_scans)
         return back(request)
 
-    jobs = {"suggest": lambda: svc.suggest_meals(), "plan_week": lambda: svc.plan_week(), "email": lambda: svc.ingest_email(),
+    jobs = {"suggest": lambda: svc.suggest_meals(), "plan_week": lambda: svc.plan_week(),
+            "deals": lambda: svc.refresh_deals(force=True), "email": lambda: svc.ingest_email(),
             "costco": lambda: svc.ingest_costco(), "scans": lambda: svc.ingest_scans()}
 
     @app.post("/run/{job}")

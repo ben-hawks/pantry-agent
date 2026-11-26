@@ -71,6 +71,7 @@ async def main() -> None:
         every(svc, "sensors", 30, svc.publish_sensors, initial_delay=60),
         every(svc, "meal follow-ups", 15, svc.meal_followups, initial_delay=90),
         every(svc, "cart reminder", 15, svc.cart_reminder, initial_delay=120),
+        every(svc, "deals", 360, svc.deals_job, initial_delay=300),
         daily(svc, "suggest", settings.suggest_at, svc.suggest_meals),
     ]
     if settings.mcp.enabled:

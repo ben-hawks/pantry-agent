@@ -14,7 +14,7 @@ from typing import TypeVar
 import anthropic
 from pydantic import BaseModel
 
-from .models import ExtractedReceipt, MenuPlan, NormalizedBatch, Recipe, ShoppingAdvice
+from .models import DealPicks, ExtractedReceipt, MenuPlan, NormalizedBatch, Recipe, ShoppingAdvice
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -51,6 +51,8 @@ RECIPE_SYSTEM = """You write home recipes for a household's planned meal. Use th
 (they're from their pantry), add amounts for the household's usual number of servings (2-4 unless their
 notes say otherwise), and write clear steps a home cook can follow without looking
 anything up: one action per step, with times, temperatures and doneness cues."""
+
+DEALS_SYSTEM = """You help a household save money on groceries. From this week's ads, pick the deals worth their attention: food and household items they buy regularly (best when the sale price beats what they usually pay), things their planned meals need, and a few new items that fit what they like. Skip general merchandise, things they never buy, and anything their notes say they avoid. At most 15 picks, best savings first; if nothing is worthwhile, pick nothing."""
 
 WEEK_GROCERIES_SYSTEM = """You help a household plan next week's grocery order (ALDI pickup, with Walmart for anything ALDI lacks). Ingredients for the planned meals are handled separately, so don't repeat them. Suggest the other things they'll likely want for the week: regular buys that will run out before or during the week, breakfast, lunch and snack basics they usually keep around, and favourites from their history. Skip anything already on their list or still well stocked. Keep it to the useful few (at most 12), with a short reason each, in plain grocery-list wording."""
 
@@ -146,8 +148,19 @@ class Claude:
         return self._parse(model=self.model, system=RECIPE_SYSTEM, schema=Recipe, effort="medium",
                            content=[{"type": "text", "text": text}], timeout=240)
 
-    def week_groceries(self, *, pantry: str, preferences: str, meals: str, on_list: str) -> ShoppingAdvice:
+    def pick_deals(self, *, deals: str, regulars: str, preferences: str, meals: str, household_notes: str) -> DealPicks:
+        text = (f"<regular_buys>\n{regulars or '(no history yet)'}\n</regular_buys>\n\n"
+                f"<preferences>\n{preferences}\n</preferences>\n\n"
+                f"<household_notes>\n{household_notes or '(none)'}\n</household_notes>\n\n"
+                f"<planned_meals_need>\n{meals or '(nothing)'}\n</planned_meals_need>\n\n"
+                f"<this_weeks_ads>\n{deals}\n</this_weeks_ads>")
+        return self._parse(model=self.model, system=DEALS_SYSTEM, schema=DealPicks, effort="low",
+                           content=[{"type": "text", "text": text}], timeout=300)
+
+    def week_groceries(self, *, pantry: str, preferences: str, meals: str, on_list: str,
+                       on_sale: str = "") -> ShoppingAdvice:
         text = (f"<pantry>\n{pantry}\n</pantry>\n\n<preferences>\n{preferences}\n</preferences>\n\n"
+                + (f"<on_sale_this_week>\n{on_sale}\n</on_sale_this_week>\n\n" if on_sale else "") +
                 f"<meals_next_week>\n{meals or '(none)'}\n</meals_next_week>\n\n"
                 f"<already_on_the_list>\n{on_list or '(nothing)'}\n</already_on_the_list>")
         return self._parse(model=self.model, system=WEEK_GROCERIES_SYSTEM, schema=ShoppingAdvice, effort="medium",

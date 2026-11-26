@@ -27,6 +27,7 @@ class ShoppingOptions(BaseModel):
     reminder_at: str = "09:13"
     aldi_url: str = "https://www.aldi.us"
     walmart_url: str = "https://www.walmart.com"
+    postal_code: str = ""  # ZIP for the stores' weekly ads; blank turns deals off
 
 
 class CostcoOptions(BaseModel):

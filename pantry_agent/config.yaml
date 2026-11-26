@@ -1,5 +1,5 @@
 name: Pantry Agent
-version: "0.11.3"
+version: "0.12.0"
 slug: pantry_agent
 description: >-
   Pulls grocery history from Walmart, Costco and Aldi (email, costco.com and
@@ -108,6 +108,7 @@ schema:
     reminder_at: match(^\d{2}:\d{2}$)
     aldi_url: "url?"
     walmart_url: "url?"
+    postal_code: "str?"  # ZIP for weekly ads (ALDI, Walmart, Costco); blank turns deals off
   mcp:
     enabled: bool
     port: port

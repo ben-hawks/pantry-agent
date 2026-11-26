@@ -48,6 +48,9 @@ Pantry details: get_pantry shows where each item is kept and how long it has lef
 something is kept elsewhere or lasts a different time (e.g. "we freeze the chicken"), fix it with
 edit_pantry_item; if they used some, use update_pantry_item.
 
+Deals: get_deals shows this week's sales worth a look (and can search the whole ads); mention good
+ones when you help plan meals or groceries.
+
 Weekly groceries: ALDI is preferred (a pickup order on ALDI's own site), with Walmart for anything ALDI
 doesn't have. When alerts says the cart is ready, remind your person and offer the prompt from
 get_cart_list for them to paste into Claude in Chrome, which fills the carts in their own browser.
@@ -262,20 +265,40 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
             return f"not added: {err}"
         return f"added {quantity:g} × {canonical}"
 
-    @mcp.tool(description="This week's grocery cart list: ALDI (pickup on ALDI's site) first, Walmart for "
-                          "the rest, with search terms from past receipts and a ready-made `prompt` for Claude "
+    @mcp.tool(description="This week's shopping lists: ALDI (pickup on ALDI's site) first, Walmart for "
+                          "the rest, and Costco (in store), with search terms from past receipts and a ready-made `prompt` for Claude "
                           "in Chrome. Refreshes the list with anything newly needed.")
     async def get_cart_list() -> dict[str, Any]:
         await svc.refresh_shopping_list()
         return {**svc.cart_list(), "prompt": svc.cart_prompt()}
+
+    @mcp.tool(description="This week's sales at ALDI, Walmart and Costco (from their weekly ads). With no "
+                          "search: the deals picked as worth it for this household, with what they usually pay. "
+                          "With `search` (e.g. 'chicken'): every ad item matching it. Picked deals also wait in "
+                          "get_cart_list's `suggested` for a yes.")
+    def get_deals(search: str = "") -> list[dict[str, Any]]:
+        return svc.deals_on_sale(search)
+
+    @mcp.tool(description="The Costco list: what to pick up on the next in-store Costco trip (bulk and "
+                          "household items), with why each is on it.")
+    async def get_costco_list() -> dict[str, Any]:
+        await svc.refresh_shopping_list()
+        c = svc.cart_list()["costco"]
+        return {"to_get": c["to_add"], "got": c["in_cart"], "not_there": c["not_found"]}
+
+    @mcp.tool(description="Move a list item to another store's list (aldi, walmart or costco). Remembered for "
+                          "that item next time.")
+    def move_list_item(item_id: int, store: str) -> str:
+        return svc.move_shopping_item(item_id, store)
 
     @mcp.tool(description="Report what happened to cart list items: added (in the cart), not_found (the store "
                           "doesn't carry it; ALDI misses move to the Walmart list), skipped, or needed (undo).")
     def report_cart_items(results: list[CartResult]) -> list[str]:
         return [svc.report_cart_item(r.item_id, r.result, r.note) for r in results]
 
-    @mcp.tool(description="Put something on this week's grocery list. store is aldi or walmart; leave it out "
-                          "to try ALDI first.")
+    @mcp.tool(description="Put something on the shopping list. store is aldi, walmart or costco (bulk and "
+                          "household items for an in-store Costco trip); leave it out to use where the household "
+                          "usually buys it (ALDI first).")
     def add_to_shopping_list(name: str, quantity: float = 1, why: str = "", store: str | None = None) -> str:
         try:
             svc.add_to_shopping_list(name, quantity, why, store)

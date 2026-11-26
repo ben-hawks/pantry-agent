@@ -108,6 +108,29 @@ CREATE TABLE IF NOT EXISTS shopping_items (
     archived_at TEXT
 );
 -- Items a store didn't have, so next week's list goes straight to the fallback.
+-- Where the household wants an item bought (set by moving it between lists).
+-- This week's ads (from Flipp). Replaced when new flyers come out.
+CREATE TABLE IF NOT EXISTS deals (
+    id INTEGER PRIMARY KEY,          -- Flipp's item id
+    store TEXT NOT NULL,
+    name TEXT NOT NULL,
+    price REAL,
+    price_text TEXT,
+    valid_from TEXT,
+    valid_to TEXT,
+    flyer_id INTEGER,
+    picked INTEGER NOT NULL DEFAULT 0,
+    pick_item TEXT,                  -- plain name Claude gave a picked deal
+    pick_reason TEXT,
+    product_id INTEGER,              -- the household's usual item it matches
+    usual_price REAL,
+    fetched_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS store_prefs (
+    name TEXT PRIMARY KEY,           -- lower-case item name
+    store TEXT NOT NULL,
+    at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS store_misses (
     name TEXT NOT NULL,
     store TEXT NOT NULL,
@@ -207,6 +230,44 @@ class Database:
     def record_store_miss(self, name: str, store: str) -> None:
         self.execute("INSERT INTO store_misses (name, store, at) VALUES (?, ?, ?) "
                      "ON CONFLICT(name, store) DO UPDATE SET at = excluded.at", (name.lower(), store, _now()))
+
+    def replace_deals(self, deals: list) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM deals")
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO deals (id, store, name, price, price_text, valid_from, valid_to, flyer_id, "
+                "fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(d.id, d.store, d.name, d.price, d.price_text, d.valid_from, d.valid_to, d.flyer_id, _now())
+                 for d in deals])
+
+    def deals(self, picked_only: bool = False) -> list[sqlite3.Row]:
+        where = "WHERE picked = 1" if picked_only else ""
+        return self.query(f"SELECT * FROM deals {where} ORDER BY store, name")
+
+    def mark_deal_picked(self, deal_id: int, *, item: str, reason: str, product_id: int | None,
+                         usual_price: float | None) -> None:
+        self.execute("UPDATE deals SET picked = 1, pick_item = ?, pick_reason = ?, product_id = ?, usual_price = ? "
+                     "WHERE id = ?", (item, reason, product_id, usual_price, deal_id))
+
+    def usual_price(self, product_id: int) -> float | None:
+        """Median price per unit over the last 6 purchases (receipt lines with a price)."""
+        rows = self.query(
+            "SELECT pi.unit_price, pi.total_price, pi.quantity FROM purchase_items pi JOIN receipts r "
+            "ON r.id = pi.receipt_id WHERE pi.product_id = ? AND r.source != 'manual' "
+            "ORDER BY r.purchased_at DESC LIMIT 6", (product_id,))
+        prices = sorted(p for p in (
+            r["unit_price"] or ((r["total_price"] / r["quantity"]) if r["total_price"] and r["quantity"] else None)
+            for r in rows) if p)
+        return round(prices[len(prices) // 2], 2) if prices else None
+
+    def set_store_pref(self, name: str, store: str) -> None:
+        self.execute("INSERT INTO store_prefs (name, store, at) VALUES (?, ?, ?) "
+                     "ON CONFLICT(name) DO UPDATE SET store = excluded.store, at = excluded.at",
+                     (name.lower(), store, _now()))
+
+    def store_pref(self, name: str) -> str | None:
+        rows = self.query("SELECT store FROM store_prefs WHERE name = ?", (name.lower(),))
+        return rows[0]["store"] if rows else None
 
     def store_misses(self, store: str) -> set[str]:
         return {r["name"] for r in self.query("SELECT name FROM store_misses WHERE store = ?", (store,))}

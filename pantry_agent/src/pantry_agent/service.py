@@ -18,7 +18,7 @@ from .integrations.ha import ACTION_PREFIX, HomeAssistant
 from .inventory import Adjustment, PantryItem, Purchase, estimate, pantry_summary, restock_candidates
 from .llm import Claude
 from .models import STORAGES, ExtractedReceipt, MealIdea
-from .sources import barcodes, imap_mail, receipt_scan
+from .sources import barcodes, flyers, imap_mail, receipt_scan
 from .sources.email_html import email_to_llm_text
 
 log = logging.getLogger(__name__)
@@ -32,6 +32,7 @@ class PantryService:
         self.ha = HomeAssistant(settings.ha_url, settings.ha_token)
         self.beacon = BeaconClient(settings.beacon_url, token=settings.beacon_token)
         self.off = barcodes.OpenFoodFacts()
+        self.flipp = flyers.Flipp()
         self.grocy = GrocyClient(settings.grocy.url, settings.grocy.api_key) if settings.grocy.enabled else None
         self._lock = asyncio.Lock()  # one ingest/plan job at a time
         self.jobs: dict[str, str] = {}  # name -> 'waiting' | 'running', for the panel's busy buttons
@@ -344,11 +345,20 @@ class PantryService:
         a yes on the Shop tab (or from someone's Claude)."""
         today = self.now().date()
         dates = self.next_week(today)
+        on_sale = ""
+        if self.s.shopping.postal_code.strip():
+            try:
+                await self.refresh_deals()
+                on_sale = self.deals_summary()
+            except Exception as err:  # deals are a bonus; plan the week regardless
+                log.warning("couldn't check this week's deals: %s", err)
+        sale_note = (f"\n\nOn sale this week (build meals around these where it fits, to save money):\n{on_sale}"
+                     if on_sale else "")
         ids = await self.suggest_meals(
             dates=dates, limit=7 * len(self.s.meal_types), notify_each=False,
             note=(f"Today is {today.isoformat()}; these meals are for next week. Only count pantry items that "
                   "will still be good on the meal's date. Vary the week: different proteins and cuisines, "
-                  "and reuse ingredients across meals where it helps use up a pack."))
+                  "and reuse ingredients across meals where it helps use up a pack." + sale_note))
         await self.refresh_shopping_list()
         meals, meal_needs = [], set()
         for r in self.db.query("SELECT id FROM meal_suggestions WHERE status IN ('pending', 'accepted') "
@@ -361,7 +371,7 @@ class PantryService:
         advice = await asyncio.to_thread(
             self.claude.week_groceries, pantry=pantry_summary(items),
             preferences=preferences.preference_summary(self.db, items), meals="\n".join(meals),
-            on_list="\n".join(f"- {r['name']}" for r in on_list))
+            on_list="\n".join(f"- {r['name']}" for r in on_list), on_sale=on_sale)
         have = {r["name"].lower() for r in on_list} | meal_needs  # meal needs come with the meal
         suggested = 0
         for s in advice.suggestions[:12]:
@@ -370,7 +380,7 @@ class PantryService:
                 continue
             product = self.db.product_by_exact_name(name)
             pid = product["id"] if product else None
-            store = "walmart" if s.store == "walmart" else self._cart_store(name)
+            store = s.store if s.store in ("walmart", "costco") else self._cart_store(name)
             item_id = self.db.add_shopping_item(name=name, store=store, source="suggested", product_id=pid,
                                                 why=s.reason, search_term=self._search_term(pid, store))
             self.db.update_shopping_item(item_id, status="suggested")
@@ -611,7 +621,7 @@ class PantryService:
         sent = self.db.get_state("cart_reminder_sent_at")
         if not sent or self.now() - datetime.fromisoformat(sent) >= timedelta(days=3):
             return None
-        todo = sum(1 for r in self.db.shopping_items() if r["status"] == "needed")
+        todo = sum(1 for r in self.db.shopping_items() if r["status"] == "needed" and r["store"] in self.CART_STORES)
         if not todo:
             return None
         return (f"This week's grocery cart is ready to fill: {todo} item(s), ALDI pickup first and Walmart for "
@@ -724,6 +734,124 @@ class PantryService:
         await self.publish_sensors()
         return pid
 
+    # ---- weekly deals --------------------------------------------------------------
+
+    async def refresh_deals(self, force: bool = False) -> dict:
+        """Read this week's ALDI, Walmart and Costco ads for shopping.postal_code. When new ads are
+        out (or force), Claude picks the deals worth it for this household; they wait on the Shop
+        tab as suggestions, priced against what the household usually pays."""
+        postal = self.s.shopping.postal_code.strip()
+        if not postal:
+            raise ValueError("set shopping.postal_code (your ZIP) in the add-on options to get weekly deals")
+        found = await self.flipp.flyers(postal)
+        key = ",".join(sorted(str(f["id"]) for f in found))
+        if not force and key and key == self.db.get_state("deal_flyers"):
+            return {"new_ads": False, "deals": len(self.db.deals()), "picks": len(self.db.deals(picked_only=True))}
+        deals = []
+        for f in found:
+            try:
+                deals += await self.flipp.deals(f)
+            except Exception as err:
+                log.warning("couldn't read the %s ad %s: %s", f["store"], f["id"], err)
+        log.info("deals: %d items in %d ads (%s)", len(deals), len(found),
+                 ", ".join(sorted({f"{f['store']} {f.get('name', '')}".strip() for f in found})))
+        self.db.replace_deals(deals)
+        self.db.set_state("deal_flyers", key)
+        picks = await self._pick_deals(deals) if deals else 0
+        return {"new_ads": True, "deals": len(deals), "picks": picks}
+
+    def _regulars(self) -> tuple[str, dict[str, int]]:
+        """Regular buys for Claude, with what they usually cost; and name -> product id."""
+        lines, ids = [], {}
+        for i in sorted(self.pantry(), key=lambda i: -i.purchase_count):
+            if i.purchase_count < 2:
+                continue
+            price = self.db.usual_price(i.product_id)
+            lines.append(f"- {i.name} (bought {i.purchase_count}x, usually at {i.usual_store}"
+                         + (f", usually ${price:.2f}" if price else "") + ")")
+            ids[i.name.lower()] = i.product_id
+        return "\n".join(lines[:80]), ids
+
+    async def _pick_deals(self, deals: list) -> int:
+        # Last week's unanswered deal suggestions are stale now.
+        for r in self.db.shopping_items():
+            if r["source"] == "deal" and r["status"] == "suggested":
+                self.db.update_shopping_item(r["id"], status="declined",
+                                             archived_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        regulars, ids = self._regulars()
+        today = self.now().date()
+        meals = []
+        for r in self.db.query("SELECT id FROM meal_suggestions WHERE status IN ('pending', 'accepted') AND date >= ?",
+                               (today.isoformat(),)):
+            _, idea = self.db.get_suggestion(r["id"])
+            meals += idea.missing_items
+        by_id = {d.id: d for d in deals}
+        ads = "\n".join(f"[{d.id}] {self.STORE_LABEL[d.store]}: {d.name} | {d.price_text}"
+                        + (f" | from {d.valid_from}" if d.valid_from > today.isoformat() else "")
+                        + f" | until {d.valid_to}" for d in deals)
+        items = self.pantry()
+        picks = await asyncio.to_thread(
+            self.claude.pick_deals, deals=ads, regulars=regulars,
+            preferences=preferences.preference_summary(self.db, items),
+            meals="\n".join(f"- {m}" for m in sorted(set(meals))), household_notes=self.s.household_notes)
+        rows = self.db.shopping_items()
+        on_list = {r["name"].lower(): r for r in rows}
+        made = 0
+        for p in picks.picks[:15]:
+            d = by_id.get(p.deal_id)
+            if d is None:
+                continue
+            pid = ids.get((p.matches or "").lower()) or ids.get(p.item.lower())
+            usual = self.db.usual_price(pid) if pid else None
+            self.db.mark_deal_picked(d.id, item=p.item, reason=p.reason, product_id=pid, usual_price=usual)
+            sale = f"On sale at {self.STORE_LABEL[d.store]}: {d.price_text}"
+            if usual and d.price and d.price < usual:
+                sale += f" (you usually pay ${usual:.2f})"
+            sale += f", until {_day(d.valid_to)}" if d.valid_to else ""
+            name = p.matches or p.item
+            existing = on_list.get(name.lower())
+            if existing and existing["status"] in ("needed", "suggested"):
+                # Already on the list: point it at the sale instead of adding it twice.
+                self.db.update_shopping_item(existing["id"], note=sale, store=d.store, search_term=d.name)
+                continue
+            if existing:
+                continue
+            item_id = self.db.add_shopping_item(name=name, store=d.store, source="deal", product_id=pid,
+                                                why=f"{sale}. {p.reason}", search_term=d.name)
+            self.db.update_shopping_item(item_id, status="suggested")
+            on_list[name.lower()] = self.db.shopping_item(item_id)
+            made += 1
+        log.info("deals: %d pick(s), %d new suggestion(s)", len(picks.picks), made)
+        if made:
+            await self._notify_all("Deals worth a look this week",
+                                   f"{made} sale item{'s' if made != 1 else ''} you usually buy or might like. "
+                                   "Add them from the Shop tab.",
+                                   actions=[{"action": "URI", "title": "See deals", "uri": self.panel_path()}],
+                                   tag="pantry-deals")
+        await self.publish_sensors()
+        return made
+
+    async def deals_job(self) -> None:
+        """Scheduled: check for new weekly ads (cheap when nothing changed)."""
+        if self.s.shopping.postal_code.strip():
+            await self.refresh_deals()
+
+    def deals_on_sale(self, search: str = "") -> list[dict]:
+        """Current ad items; picked ones first. `search` matches names."""
+        q = search.strip().lower()
+        out = []
+        for d in self.db.deals(picked_only=not q):
+            if q and q not in d["name"].lower() and q not in (d["pick_item"] or "").lower():
+                continue
+            out.append({"store": d["store"], "item": d["pick_item"] or d["name"], "ad_name": d["name"],
+                        "price": d["price_text"], "until": d["valid_to"], "usual_price": d["usual_price"],
+                        "why": d["pick_reason"], "picked": bool(d["picked"])})
+        return out[:40]
+
+    def deals_summary(self) -> str:
+        """Picked deals as short lines, for meal and grocery planning prompts."""
+        return "\n".join(f"- {d['item']} at {self.STORE_LABEL[d['store']]}: {d['price']}" for d in self.deals_on_sale())
+
     # ---- barcode scanning --------------------------------------------------------
 
     SCAN_MODES = ("add", "used", "shop")
@@ -819,18 +947,37 @@ class PantryService:
 
     # ---- weekly cart (ALDI pickup first, Walmart for the rest) ----------------------
 
-    STORES = ("aldi", "walmart")
-    STORE_LABEL = {"aldi": "ALDI", "walmart": "Walmart"}
+    STORES = ("aldi", "walmart", "costco")
+    CART_STORES = ("aldi", "walmart")  # filled online by Claude in Chrome; Costco is an in-store trip
+    STORE_LABEL = {"aldi": "ALDI", "walmart": "Walmart", "costco": "Costco"}
     WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
-    def _cart_store(self, name: str) -> str:
+    def _cart_store(self, name: str, usual_store: str | None = None) -> str:
+        """Which list an item goes on: where it was last moved to, else Costco for Costco buys,
+        else ALDI unless ALDI didn't have it before."""
+        if pref := self.db.store_pref(name):
+            return pref
+        if usual_store == "costco":
+            return "costco"
         return "walmart" if name.lower() in self.db.store_misses("aldi") else "aldi"
+
+    def move_shopping_item(self, item_id: int, store: str) -> str:
+        """Move a list item to another store's list; remembered for next time."""
+        row = self.db.shopping_item(item_id)
+        if row is None or row["archived_at"]:
+            return f"item {item_id}: not on the current list"
+        if store not in self.STORES:
+            return f"store must be one of: {', '.join(self.STORES)}"
+        self.db.set_store_pref(row["name"], store)
+        self.db.update_shopping_item(item_id, store=store, status="needed" if row["status"] != "suggested" else "suggested",
+                                     search_term=self._search_term(row["product_id"], store) or row["search_term"])
+        return f"{row['name']}: moved to the {self.STORE_LABEL[store]} list"
 
     def _search_term(self, product_id: int | None, store: str) -> str | None:
         if product_id is None:
             return None
         return self.db.last_raw_name(product_id, store) or self.db.last_raw_name(product_id, "aldi") \
-            or self.db.last_raw_name(product_id, "walmart")
+            or self.db.last_raw_name(product_id, "walmart") or self.db.last_raw_name(product_id, "costco")
 
     async def refresh_shopping_list(self) -> int:
         """Put what's needed now on the open list: regular buys that are out or running out,
@@ -846,7 +993,7 @@ class PantryService:
         for i in restock_candidates(items, today):
             if i.name.lower() in have:
                 continue
-            store = self._cart_store(i.name)
+            store = self._cart_store(i.name, i.usual_store)
             why = "probably out" if i.status == "likely_out" or not i.runs_out_on else \
                 f"runs out around {_day(i.runs_out_on.isoformat())}"
             if i.usual_store not in self.STORES:
@@ -900,7 +1047,8 @@ class PantryService:
         if result not in ("added", "not_found", "skipped", "needed"):
             return f"item {item_id}: result must be added, not_found, skipped or needed"
         self.db.update_shopping_item(item_id, status=result, note=note or None)
-        return {"added": f"{row['name']}: in the {label} cart", "not_found": f"{row['name']}: not at {label}",
+        got = f"got it at {label}" if row["store"] == "costco" else f"in the {label} cart"
+        return {"added": f"{row['name']}: {got}", "not_found": f"{row['name']}: not at {label}",
                 "skipped": f"{row['name']}: skipped", "needed": f"{row['name']}: back on the list"}[result]
 
     def done_shopping(self) -> int:
@@ -916,11 +1064,12 @@ class PantryService:
         out = {}
         for store in self.STORES:
             mine = [r for r in rows if r["store"] == store]
-            out[store] = {"site": getattr(self.s.shopping, f"{store}_url"),
+            out[store] = {"site": getattr(self.s.shopping, f"{store}_url", "https://www.costco.com"),
                           "to_add": [item(r) for r in mine if r["status"] == "needed"],
                           "in_cart": [item(r) for r in mine if r["status"] == "added"],
                           "not_found": [item(r) for r in mine if r["status"] == "not_found"]}
         out["aldi"]["how"] = "pickup order on ALDI's own site"
+        out["costco"]["how"] = "in-store trip (not part of the online carts)"
         out["skipped"] = [item(r) for r in rows if r["status"] == "skipped"]
         out["suggested"] = [{**item(r), "store": r["store"]} for r in rows if r["status"] == "suggested"]
         return out

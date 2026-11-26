@@ -41,9 +41,9 @@ class FakeClaude:
                                         ingredients=["mushrooms", "egg noodles"], uses_pantry_items=["baby bella mushrooms"],
                                         missing_items=["egg noodles"], uses_up=[], prep_minutes=30)])
 
-    def week_groceries(self, *, pantry, preferences, meals, on_list):
+    def week_groceries(self, *, pantry, preferences, meals, on_list, on_sale=""):
         from pantry_agent.models import PurchaseSuggestion, ShoppingAdvice
-        self.week_args = {"meals": meals, "on_list": on_list}
+        self.week_args = {"meals": meals, "on_list": on_list, "on_sale": on_sale}
         return ShoppingAdvice(suggestions=[
             PurchaseSuggestion(item="bananas", reason="you buy them most weeks", store="aldi"),
             PurchaseSuggestion(item="egg noodles", reason="dup of a meal need", store="any"),

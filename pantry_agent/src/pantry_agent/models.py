@@ -100,6 +100,18 @@ class MealPlan(BaseModel):
     ideas: list[MealIdea]
 
 
+class DealPick(BaseModel):
+    deal_id: int = Field(description="The [number] of the deal, copied exactly.")
+    item: str = Field(description="Plain grocery-list name, e.g. 'navel oranges' or 'ground beef'.")
+    matches: str | None = Field(description="The household's usual item this replaces, copied exactly from their "
+                                            "list of regular buys, or null for something new they'd likely enjoy.")
+    reason: str = Field(description="Why it's worth it, in a few words, e.g. 'you buy these every week'.")
+
+
+class DealPicks(BaseModel):
+    picks: list[DealPick]
+
+
 class MenuIdea(BaseModel):
     """A meal idea before its recipe is written (planning a week in one request stays quick)."""
     name: str = Field(description="Short meal name for a calendar, e.g. 'Sheet-pan chicken fajitas'.")

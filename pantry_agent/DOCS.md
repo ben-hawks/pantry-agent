@@ -108,6 +108,17 @@ The **Shop** tab builds this week's list from:
 
 Each item shows the name from your last receipt, e.g. "Friendly Farms 2% Milk", so searches find the product you usually buy.
 
+**Costco list.** Things you usually buy at Costco (bulk and household items) go on a **Costco** list on the Shop tab for your next in-store trip, with **Got it** / **Not there** buttons. It stays out of the online carts.
+- **Move** on any item sends it to another store's list, and that item goes there from then on.
+- Your Claude can read the list with `get_costco_list` ("what do we need from Costco?") and add to it.
+
+**Deals.** Set `shopping.postal_code` (your ZIP) and Pantry Agent reads the ALDI, Walmart and Costco weekly ads for your area. It checks every few hours and reads the ads again only when new ones come out (ALDI's start Wednesdays).
+- Claude picks what's worth it for you: your regular buys (with "you usually pay $X" from your receipts), things planned meals need, and a few new things you'd likely enjoy.
+- Picks wait under **💰 Deals this week** with **Add** / **No thanks**. A deal on something already on your list moves that item to the store with the sale.
+- **Plan next week** builds meals and grocery suggestions around what's on sale.
+- **💰 Check deals** re-reads the ads now. Your Claude can ask with `get_deals` ("is chicken on sale anywhere?").
+- The ads come from Flipp, the flyer service these stores publish through. It has no official API, so if it changes, deals stop and everything else carries on. Walmart's everyday prices aren't checked, only its weekly flyer.
+
 **Planning next week.** **🗓️ Plan next week** (Meals or Shop tab, or ask your Claude) has Claude suggest a meal for every open slot next Monday to Sunday, and a few extra groceries (staples, breakfast basics, regular buys).
 - Accepting a meal puts its missing ingredients on the Shop list straight away.
 - Suggested groceries wait in **Suggested for next week** on the Shop tab until you tap **Add** (or **Add all**) or **No thanks**.
@@ -123,7 +134,7 @@ Items ALDI doesn't carry move to the Walmart list, and next week they go straigh
 
 **Reminder.** Once a week (`shopping.reminder_day`, default Saturday, at `shopping.reminder_at`), the list is refreshed and you get a phone notification. Your Duet also mentions it when it checks `alerts`, until everything is in a cart. Duet can't drive your browser, so it hands you the prompt.
 
-When the orders are placed, tap **Done shopping** (or tell your Claude). The connector tools are `get_cart_list`, `report_cart_items`, `add_to_shopping_list`, `done_shopping`, `plan_next_week` and `answer_grocery_suggestions`. `get_meal_plan` shows the planned meals with ingredients and notes (for meals added in Beacon too), and `get_recipe` gives the full steps.
+When the orders are placed, tap **Done shopping** (or tell your Claude). The connector tools are `get_cart_list`, `report_cart_items`, `add_to_shopping_list`, `done_shopping`, `plan_next_week`, `answer_grocery_suggestions`, `get_costco_list`, `move_list_item` and `get_deals`. `get_meal_plan` shows the planned meals with ingredients and notes (for meals added in Beacon too), and `get_recipe` gives the full steps.
 
 ## Claude Duet: both of you deciding together
 
