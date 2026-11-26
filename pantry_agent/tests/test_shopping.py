@@ -115,7 +115,7 @@ async def test_shop_tab(svc):  # noqa: F811
     await regular_milk(svc)
     async with panel(svc) as http:
         page = (await http.get("/shop")).text  # builds the list on view
-        assert "Friendly Farms 2% Milk" in page and 'id="copyprompt"' in page and "claude.ai/new?q=" in page
+        assert "Friendly Farms 2% Milk" in page and 'id="copyprompt"' in page and 'href="claude://claude.ai/new?q=Please%20fill' in page and 'href="https://claude.ai/new?q=' in page
         assert 'href="shop"' in page and "Not at ALDI" in page
         [milk] = svc.cart_list()["aldi"]["to_add"]
         r = await http.post(f"/shop/{milk['id']}?next=shop", data={"result": "not_found"},

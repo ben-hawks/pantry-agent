@@ -89,7 +89,7 @@ The **Shop** tab builds this week's list from:
 
 Each item shows the name from your last receipt, e.g. "Friendly Farms 2% Milk", so searches find the product you usually buy.
 
-**Filling the carts.** Tap **Copy prompt for Claude in Chrome** and paste it into Claude in Chrome's side panel (or use **Start in Claude**).
+**Filling the carts.** Tap **Copy prompt for Claude in Chrome** and paste it into Claude in Chrome's side panel (or **Open in the Claude app**, which starts a desktop app chat with the prompt filled in).
 1. It adds the ALDI items as a pickup order on ALDI's own site.
 2. Then it adds the Walmart items, plus anything ALDI didn't have.
 3. It stops before checkout so you can review and pay yourself.

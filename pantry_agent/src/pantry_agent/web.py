@@ -266,7 +266,8 @@ def _shop_page(svc: PantryService) -> str:
     cta = (f'<div class="card cta"><p style="margin-top:0"><b>Fill the carts with Claude in Chrome.</b> It adds the '
            f'ALDI pickup items first, then Walmart, and stops before checkout so you can review.</p>'
            f'<div class="row"><button type="button" id="copyprompt" class="primary">📋 Copy prompt for Claude in Chrome</button>'
-           f'<a class="btn ghost" href="https://claude.ai/new?q={quote(prompt)}" target="_blank" rel="noopener">Start in Claude ↗</a></div>'
+           f'<a class="btn ghost" href="claude://claude.ai/new?q={quote(prompt)}">Open in the Claude app</a>'
+           f'<a class="small-note" href="https://claude.ai/new?q={quote(prompt)}" target="_blank" rel="noopener">or on the web ↗</a></div>'
            f'<textarea id="prompt" rows="10" readonly hidden>{e(prompt)}</textarea>'
            f'<p class="muted" style="margin-bottom:0">{reminder} (<code>shopping.reminder_day</code>). Duet reminds you '
            f'too, and Claude in Chrome reports back what it couldn\'t find.</p></div>') if todo else \
