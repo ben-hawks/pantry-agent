@@ -1,5 +1,5 @@
 name: Pantry Agent
-version: "0.11.0"
+version: "0.11.1"
 slug: pantry_agent
 description: >-
   Pulls grocery history from Walmart, Costco and Aldi (email, costco.com and
@@ -86,6 +86,7 @@ schema:
     password: "password?"  # used by the old browser scraper (removed in 0.3.0); ignored
   receipts_dir: str
   beacon_url: url
+  beacon_token: "password?"  # Beacon 1.54+: Settings -> Devices -> Create access token
   grocy:
     enabled: bool
     url: str

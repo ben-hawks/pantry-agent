@@ -52,18 +52,41 @@ def upsert_recipe(store: Any, recipe: dict[str, Any]) -> dict[str, Any]:
     return store
 
 
+class BeaconAuthError(RuntimeError):
+    """Beacon (1.54+) refused the request: it needs an access token."""
+
+
+NO_TOKEN = ("Beacon needs an access token: in Beacon open Settings → Devices → Create access token, then paste it "
+            "into the Pantry Agent add-on's beacon_token option and restart the add-on.")
+BAD_TOKEN = ("Beacon rejected Pantry Agent's access token (revoked or mistyped). Create a new one in Beacon "
+             "(Settings → Devices → Create access token) and update the beacon_token option.")
+
+
 class BeaconClient:
-    def __init__(self, base_url: str, timeout: float = 15):
-        self._http = httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=timeout)
+    def __init__(self, base_url: str, timeout: float = 15, token: str = ""):
+        token = token.strip()
+        if token.lower().startswith("bearer "):  # pasted from secrets.yaml's beacon_token: "Bearer …"
+            token = token[7:].strip()
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        self._http = httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=timeout, headers=headers)
+        self.has_token = bool(token)
+        self.auth_problem: str | None = None  # set while Beacon is refusing us
+
+    def _check(self, r: httpx.Response) -> None:
+        if r.status_code in (401, 403):
+            self.auth_problem = BAD_TOKEN if self.has_token else NO_TOKEN
+            raise BeaconAuthError(self.auth_problem)
+        r.raise_for_status()
+        self.auth_problem = None
 
     async def _get(self, key: str) -> Any:
         r = await self._http.get(f"/beacon-data/{key}")
-        r.raise_for_status()
+        self._check(r)
         return r.json() if r.content.strip() else None
 
     async def _put(self, key: str, value: Any) -> None:
         r = await self._http.put(f"/beacon-data/{key}", json=value)
-        r.raise_for_status()
+        self._check(r)
 
     async def meal_plan(self) -> list[dict[str, Any]]:
         plan = await self._get(MEAL_PLAN_KEY)

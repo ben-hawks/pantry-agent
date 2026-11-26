@@ -95,6 +95,7 @@ class Settings(BaseModel):
     costco: CostcoOptions = Field(default_factory=CostcoOptions)
     receipts_dir: str = "/share/pantry_agent/receipts"
     beacon_url: str = "http://bc015843-beacon:3000"
+    beacon_token: str = ""  # Beacon 1.54+ requires an access token (Settings -> Devices)
     grocy: GrocyOptions = Field(default_factory=GrocyOptions)
     notify_services: list[str] = Field(default_factory=list)
     suggest_at: str = "15:23"

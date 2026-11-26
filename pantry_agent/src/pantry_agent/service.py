@@ -30,7 +30,7 @@ class PantryService:
         self.db = Database(settings.db_path)
         self.claude = Claude(settings.anthropic_api_key, settings.model, settings.extraction_model)
         self.ha = HomeAssistant(settings.ha_url, settings.ha_token)
-        self.beacon = BeaconClient(settings.beacon_url)
+        self.beacon = BeaconClient(settings.beacon_url, token=settings.beacon_token)
         self.off = barcodes.OpenFoodFacts()
         self.grocy = GrocyClient(settings.grocy.url, settings.grocy.api_key) if settings.grocy.enabled else None
         self._lock = asyncio.Lock()  # one ingest/plan job at a time
@@ -571,6 +571,8 @@ class PantryService:
     def problems(self) -> list[str]:
         """Problems that need a person to act."""
         out = []
+        if self.beacon.auth_problem:
+            out.append(self.beacon.auth_problem)
         status = self.db.get_state("costco_status") or ""
         if self.s.costco.enabled and status == "sign-in expired":
             out.append("Costco sign-in expired: sign in on costco.com, click the 'Pantry: copy Costco token' "

@@ -45,7 +45,7 @@ A Home Assistant add-on that does four things:
        stores: [walmart, costco, aldi]
    ```
    On the first run it backfills `email_lookback_days` (180) of history.
-4. **Beacon:** `beacon_url` defaults to `http://bc015843-beacon:3000`, the internal hostname of your Beacon add-on. Settings → Add-ons → Beacon shows the hostname if it differs.
+4. **Beacon:** `beacon_url` defaults to `http://bc015843-beacon:3000`, the internal hostname of your Beacon add-on. Settings → Add-ons → Beacon shows the hostname if it differs. Beacon 1.54 and later also needs an access token: in Beacon open **Settings → Devices → Create access token**, copy it (Beacon shows it only once), paste it into `beacon_token`, and restart Pantry Agent. If it's missing or revoked, the panel and your Claude's `alerts` say so.
 5. **Notifications:** `notify_services` lists the `notify.*` services for your phones.
 6. **Costco (optional):** set `costco.enabled`, then connect it from the Pantry panel's **Costco** section.
    Costco's sign-in page blocks automated logins, so you sign in on costco.com in your own browser and hand the add-on the long-lived sign-in (refresh) token:
