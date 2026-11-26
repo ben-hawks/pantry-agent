@@ -10,7 +10,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-Storage = Literal["pantry", "fridge", "freezer", "counter"]
+Storage = Literal["pantry", "fridge", "freezer", "counter", "spice_rack"]
+STORAGES: tuple[str, ...] = ("fridge", "freezer", "pantry", "spice_rack", "counter")
 Category = Literal[
     "produce", "meat_seafood", "dairy_eggs", "bakery", "frozen", "pantry_staple",
     "snack", "beverage", "condiment_spice", "deli_prepared", "household", "personal_care",

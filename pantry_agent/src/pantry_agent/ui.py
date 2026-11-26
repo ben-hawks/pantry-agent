@@ -18,7 +18,8 @@ e = html.escape
 TABS = [("", "Meals"), ("pantry", "Pantry"), ("shop", "Shop"), ("history", "History"), ("settings", "Settings")]
 MEAL_ICON = {"Breakfast": "\U0001F373", "Lunch": "\U0001F96A", "Dinner": "\U0001F372", "Snack": "\U0001F34E"}
 STORAGE = [("fridge", "Fridge", "\U0001F9CA"), ("freezer", "Freezer", "❄️"),
-           ("pantry", "Pantry", "\U0001F96B"), ("counter", "Counter", "\U0001F9FA")]
+           ("pantry", "Pantry", "\U0001F96B"), ("spice_rack", "Spice rack", "\U0001F9C2"),
+           ("counter", "Counter", "\U0001F9FA")]
 STATUS_LABEL = {"use_soon": "use soon", "fresh": "fresh", "expired": "expired", "likely_out": "probably gone"}
 
 CSS = """

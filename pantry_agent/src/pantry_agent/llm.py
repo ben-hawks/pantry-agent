@@ -33,7 +33,7 @@ Rules:
 - Set is_purchase=false for emails with no purchased items (shipping notices, surveys, promotions)."""
 
 NORMALIZE_SYSTEM = """You maintain a household's grocery product catalog.
-For each raw receipt line, give the generic product a person would put on a list, its category, where it is stored after purchase, and realistic shelf-life estimates in that storage (USDA FoodKeeper style; frozen items use freezer life; shelf-stable items use unopened pantry life).
+For each raw receipt line, give the generic product a person would put on a list, its category, where it is stored after purchase (dried herbs, ground and whole spices, and seasoning blends go on the spice_rack), and realistic shelf-life estimates in that storage (USDA FoodKeeper style; frozen items use freezer life; shelf-stable items use unopened pantry life).
 Reuse an existing catalog name exactly when the line is the same product (brand and pack size do not matter: 'Friendly Farms 2% Milk 1 gal' -> '2% milk')."""
 
 MEALS_SYSTEM = """You plan meals for a household from what they already have.

@@ -49,3 +49,24 @@ async def test_rename_merge_and_not_food(svc):  # noqa: F811
     out = await call(mcp, "edit_pantry_item", {"product_name": "2% milk", "is_food": False})
     assert "not on the pantry list" in out["note"]
     assert (await call(mcp, "get_pantry", {"status": "all"}))["result"] == []
+
+
+async def test_spice_rack(svc):  # noqa: F811
+    import httpx
+    from pantry_agent.web import create_app
+
+    real = svc.claude.normalize
+    svc.claude.normalize = lambda *a: (_ for _ in ()).throw(RuntimeError())  # use the defaults
+    await svc.add_item("smoked paprika", 1, storage="spice_rack")
+    svc.claude.normalize = real
+    [p] = (await call(build_mcp(svc), "get_pantry", {"status": "all", "search": "paprika"}))["result"]
+    assert (p["storage"], p["shelf_life_days"]) == ("spice_rack", 730)
+    await svc.store_receipt("scan", receipt(["Baby Bella Mushrooms"]), "r1")
+    mcp = build_mcp(svc)
+    out = await call(mcp, "edit_pantry_item", {"product_name": "mushrooms", "storage": "spice_rack"})
+    assert out["storage"] == "spice_rack"
+    assert "spice_rack" in (await call(mcp, "add_pantry_item", {"name": "x", "storage": "shelf"}))["result"]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(svc)), base_url="http://p") as http:
+        page = (await http.get("/pantry")).text
+        assert "\U0001F9C2 Spice rack <span" in page
+        assert '<option value="spice_rack">' in (await http.get("/items/new")).text

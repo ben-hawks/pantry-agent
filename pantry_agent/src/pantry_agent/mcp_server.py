@@ -23,6 +23,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse
 
 from .inventory import restock_candidates
+from .models import STORAGES
 from .oauth import SCOPE, HomeAssistantLogin, PantryOAuthProvider, household_matcher
 from .service import PantryService
 
@@ -167,7 +168,7 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         return [describe(i) for i in svc.pantry()
                 if i.is_food and (status == "all" or i.status == status) and (not q or q in i.name.lower())]
 
-    @mcp.tool(description="Change a pantry item's details: storage (fridge, freezer, pantry or counter), "
+    @mcp.tool(description="Change a pantry item's details: storage (fridge, freezer, pantry, spice_rack or counter), "
                           "shelf_life_days (how long it lasts unopened where it's kept), category, new_name "
                           "(renaming onto an existing item merges the two), or is_food=false to drop it from "
                           "the pantry list and meal planning. Leave out what shouldn't change. These are the "
@@ -209,12 +210,12 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         return f"created {len(ids)} idea(s)" if ids else "no open meal slots to fill"
 
     @mcp.tool(description="Add something to the pantry that didn't come on a receipt (farm stand, garden, gift). "
-                          "storage (fridge, freezer, pantry, counter) and shelf_life_days are optional; they're "
+                          "storage (fridge, freezer, pantry, spice_rack, counter) and shelf_life_days are optional; they're "
                           "filled in automatically when left out.")
     async def add_pantry_item(name: str, quantity: float = 1, storage: str | None = None,
                               shelf_life_days: int | None = None, source: str = "other") -> str:
-        if storage and storage not in ("fridge", "freezer", "pantry", "counter"):
-            return "storage must be fridge, freezer, pantry or counter"
+        if storage and storage not in STORAGES:
+            return f"storage must be one of: {', '.join(STORAGES)}"
         try:
             _, canonical = await svc.add_item(name, quantity, storage=storage, shelf_life_days=shelf_life_days,
                                               store=source[:40] or "other")

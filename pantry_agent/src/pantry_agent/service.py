@@ -17,7 +17,7 @@ from .integrations.grocy import GrocyClient
 from .integrations.ha import ACTION_PREFIX, HomeAssistant
 from .inventory import Adjustment, PantryItem, Purchase, estimate, pantry_summary, restock_candidates
 from .llm import Claude
-from .models import ExtractedReceipt, MealIdea
+from .models import STORAGES, ExtractedReceipt, MealIdea
 from .sources import barcodes, imap_mail, receipt_scan
 from .sources.email_html import email_to_llm_text
 
@@ -411,7 +411,7 @@ class PantryService:
 
     # ---- adding items by hand ---------------------------------------------------
 
-    DEFAULT_SHELF_LIFE = {"fridge": 7, "freezer": 90, "pantry": 180, "counter": 5}
+    DEFAULT_SHELF_LIFE = {"fridge": 7, "freezer": 90, "pantry": 180, "spice_rack": 730, "counter": 5}
 
     async def add_item(self, name: str, quantity: float = 1, *, storage: str | None = None,
                        shelf_life_days: int | None = None, store: str = "other",
@@ -568,7 +568,7 @@ class PantryService:
         # Moving a meal into the future reopens "did you make it?"; follow-ups go by the new day.
         self.db.set_meal_field(sid, date=new_date, followup_sent_at=None)
 
-    STORAGES = ("fridge", "freezer", "pantry", "counter")
+    STORAGES = STORAGES
 
     def find_products(self, name: str) -> list:
         """Exact name first, then a substring match (for Claude's tools)."""
@@ -584,7 +584,7 @@ class PantryService:
         if p is None:
             raise ValueError("unknown item")
         if storage is not None and storage not in self.STORAGES:
-            raise ValueError("storage must be fridge, freezer, pantry or counter")
+            raise ValueError(f"storage must be one of: {', '.join(STORAGES)}")
         if shelf_life_days is not None and not 1 <= shelf_life_days <= 3650:
             raise ValueError("shelf_life_days must be between 1 and 3650")
         if name is not None and not " ".join(name.split()):

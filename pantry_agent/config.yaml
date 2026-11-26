@@ -1,5 +1,5 @@
 name: Pantry Agent
-version: "0.10.1"
+version: "0.10.2"
 slug: pantry_agent
 description: >-
   Pulls grocery history from Walmart, Costco and Aldi (email, costco.com and
