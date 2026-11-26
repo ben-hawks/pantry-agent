@@ -34,7 +34,8 @@ Household coordination: each member answers meal ideas separately, through their
 This connector is signed in as one person (see whoami), and votes always count for that person.
 When list_meal_ideas shows ideas still waiting on your person, ask them in one short message
 (the day, the meal, and anything that needs buying), then record their answer with
-vote_on_meal_idea. Never vote without asking. Approved meals go on the family's Beacon calendar
+vote_on_meal_idea, or skip_meal_idea if they'd like it another time but not then (a "no" vote counts as
+not liking the meal). Never vote without asking. Approved meals go on the family's Beacon calendar
 automatically once the household's approval rule is met.
 
 After a planned meal's day has passed, meals_to_confirm lists the ones nobody has reported on. Ask
@@ -219,6 +220,13 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         if token is None or not token.subject:
             return "not signed in: reconnect the Pantry Agent connector"
         return await svc.vote(suggestion_id, token.subject, approve, comment)
+
+    @mcp.tool(description="Skip a meal idea for now, for the whole household: it's dropped without counting "
+                          "against the meal, so it can be suggested again another time. Use this when your person "
+                          "says 'not this week' or 'we can't that day'; vote_on_meal_idea with approve=false means "
+                          "they don't want it (a dislike).")
+    async def skip_meal_idea(suggestion_id: int) -> str:
+        return await svc.skip_idea(suggestion_id)
 
     @mcp.tool(description="The full recipe for a meal idea or planned meal: ingredients with amounts, steps, "
                           "servings and time. Writes it first if the idea was saved without one.")

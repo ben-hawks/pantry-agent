@@ -10,7 +10,7 @@ A Home Assistant add-on that does four things:
 ```
  Gmail (IMAP) ─┐                         ┌─> Beacon meal plan + recipes (/beacon-data API)
  Costco API ───┼─> Claude: extract ──> SQLite ──> inventory ──> Claude: meal ideas ─┤
- receipt scans ┘   + normalize        history    estimate                          ├─> HA notifications (Add / Not this)
+ receipt scans ┘   + normalize        history    estimate                          ├─> HA notifications (Add / Skip / No)  
                    + shelf life       votes,     (spoilage +                       ├─> HA sensors: use soon / restock
                                       feedback   consumption)                      ├─> MCP connector ─> each person's Claude / Claude Duet
                                                                                    └─> Grocy stock (optional mirror)
@@ -229,7 +229,7 @@ You can see and disconnect connected apps in the Pantry panel under **Connected 
 3. **Add the connector in Claude.** Go to Settings → Connectors → Add custom connector, use `https://ha.archer.industries/api/pantry_agent/mcp`, and sign in with your HA account. Meg does the same on her account with her HA login.
 4. Ask Claude "who am I signed in to Pantry Agent as?" It should answer with your household name (the `whoami` tool).
 
-The phone notifications ("Add to Beacon" / "Not this") still work too. They decide the meal directly and skip the voting.
+The phone notifications ("Add to Beacon" / "Skip" / "Not for us") still work too. They decide the meal directly and skip the voting. "Skip" is neutral: the meal can be suggested again another time. "Not for us" counts as a dislike. Your Claude has the same choice: `skip_meal_idea` for "not this time", or a "no" vote for "we don't want it".
 
 ## grocy-mcp
 

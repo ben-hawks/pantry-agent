@@ -84,3 +84,20 @@ async def test_beacon_only_meals_link_to_change(svc):  # noqa: F811
     async with panel(svc) as http:
         page = (await http.get("/")).text
     assert f'href="change?date={leftover_day}&amp;meal_type=Lunch"' in page
+
+
+async def test_notification_and_duet_skip_are_neutral(svc):  # noqa: F811
+    from pantry_agent.integrations.ha import ACTION_PREFIX
+    from pantry_agent.mcp_server import build_mcp
+    [sid] = await svc.suggest_meals()
+    [(_, body)] = [c for c in svc.ha_calls if "/services/notify/" in c[0]]
+    assert [a["title"] for a in body["data"]["actions"]] == ["Add to Beacon", "Skip", "Not for us"]
+    await svc.handle_action(f"{ACTION_PREFIX}SKIP_{sid}")
+    assert svc.db.get_suggestion(sid)[0]["status"] == "expired"
+    assert await svc.skip_idea(sid) == "already expired"
+
+    other = svc.db.add_suggestion(idea("Fish tacos", (TODAY + timedelta(days=5)).isoformat()))
+    res = (await build_mcp(svc).call_tool("skip_meal_idea", {"suggestion_id": other})).structured_content["result"]
+    assert res == "skipped; it can be suggested another time"
+    likes = preferences.preference_summary(svc.db, svc.pantry())
+    assert "Fish tacos" not in likes and "Mushroom stroganoff" not in likes

@@ -264,7 +264,8 @@ class PantryService:
                 f"{day} {idea.meal_type.lower()}: {idea.name}?",
                 f"{idea.description}{missing} ({idea.prep_minutes} min)",
                 actions=[{"action": f"{ACTION_PREFIX}ACCEPT_{sid}", "title": "Add to Beacon"},
-                         {"action": f"{ACTION_PREFIX}REJECT_{sid}", "title": "Not this"}],
+                         {"action": f"{ACTION_PREFIX}SKIP_{sid}", "title": "Skip"},
+                         {"action": f"{ACTION_PREFIX}REJECT_{sid}", "title": "Not for us"}],
                 tag=f"pantry-meal-{sid}")
         log.info("suggest: %d idea(s) saved", len(ids))
         await self.publish_sensors()
@@ -476,6 +477,8 @@ class PantryService:
             return
         if verb in ("ACCEPT", "REJECT"):
             result = await self.decide(int(sid), verb == "ACCEPT")
+        elif verb == "SKIP":
+            result = await self.skip_idea(int(sid))
         elif verb in ("MADE", "NOTMADE"):
             result = await self.report_meal(int(sid), verb == "MADE", by="notification")
         elif verb in ("RATE5", "RATE3", "RATE1"):
@@ -484,6 +487,18 @@ class PantryService:
         else:
             return
         log.info("notification action %s -> %s", action, result)
+
+    async def skip_idea(self, sid: int) -> str:
+        """Not this time: the idea is dropped without counting against the meal (unlike a
+        rejection, which teaches Claude the household doesn't like it)."""
+        found = self.db.get_suggestion(sid)
+        if not found:
+            return "unknown suggestion"
+        if found[0]["status"] != "pending":
+            return f"already {found[0]['status']}"
+        self.db.decide_suggestion(sid, "expired")
+        await self.publish_sensors()
+        return "skipped; it can be suggested another time"
 
     # ---- after the meal: did you make it? -------------------------------------
 

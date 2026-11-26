@@ -1130,10 +1130,7 @@ def create_app(svc: PantryService) -> FastAPI:
     @app.post("/suggestions/{sid}/skip")
     async def skip(request: Request, sid: int):
         """Not this time: neutral (no dislike learned), unlike reject."""
-        found = svc.db.get_suggestion(sid)
-        if found and found[0]["status"] == "pending":
-            svc.db.decide_suggestion(sid, "expired")
-            await svc.publish_sensors()
+        await svc.skip_idea(sid)
         return back(request)
 
     def slot(day: str, meal_type: str) -> tuple[str, str] | None:
