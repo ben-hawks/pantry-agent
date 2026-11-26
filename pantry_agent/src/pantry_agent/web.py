@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import time
+from urllib.parse import quote
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from .ui import MEAL_ICON, STATUS_LABEL, STORAGE, e
 
 log = logging.getLogger(__name__)
 
-NEXT_TABS = {"", "pantry", "history", "settings"}
+NEXT_TABS = {"", "pantry", "shop", "history", "settings"}
 MEAL_ORDER = {"Breakfast": 0, "Lunch": 1, "Dinner": 2, "Snack": 3}
 
 
@@ -58,12 +59,14 @@ def _qty(x: float) -> str:
 
 def _summary(svc: PantryService, items: list[PantryItem], today: date, base: str = "") -> str:
     pills = []
-    if alerts := svc.alerts():
+    if alerts := svc.problems():
         pills.append(("settings", "⚠️", f"<b>{len(alerts)}</b> need{'s' if len(alerts) == 1 else ''} attention", "bad"))
     if n := sum(1 for i in items if i.is_food and i.status == "use_soon"):
         pills.append(("pantry?f=use_soon", "⏳", f"<b>{n}</b> to use soon", "warn"))
-    if n := len(restock_candidates(items)):
-        pills.append(("pantry?f=likely_out", "\U0001F6D2", f"<b>{n}</b> to restock", ""))
+    if n := sum(1 for r in svc.db.shopping_items() if r["status"] == "needed"):
+        pills.append(("shop", "\U0001F6D2", f"<b>{n}</b> to add to the cart", "warn" if svc.cart_nudge() else ""))
+    elif n := len(restock_candidates(items)):
+        pills.append(("shop", "\U0001F6D2", f"<b>{n}</b> to restock", ""))
     if n := len(svc.db.suggestions("pending")):
         pills.append(("./#ideas", "\U0001F37D️", f"<b>{n}</b> idea{'s' if n > 1 else ''} waiting", ""))
     if n := len(svc.db.meals_awaiting_outcome(before=today.isoformat())):
@@ -205,6 +208,83 @@ document.addEventListener('click',ev=>{if(justDragged&&ev.target.closest('.week'
 """
 
 
+# ---- Shop tab -------------------------------------------------------------------
+
+DAY_NAME = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday", "fri": "Friday",
+            "sat": "Saturday", "sun": "Sunday"}
+RESULT_LABEL = {"added": ("✓ in the cart", "fresh"), "not_found": ("not found", "use_soon"),
+                "skipped": ("skipped", "muted")}
+
+
+def _shop_item(r) -> str:
+    term = r["search_term"] or r["name"]
+    meta = [f"{_qty(r['quantity'])} × {e(term)}"] + [e(x) for x in (r["why"], r["note"]) if x]
+    act = f'shop/{r["id"]}?next=shop'
+    if r["status"] == "needed":
+        miss = "Not at ALDI" if r["store"] == "aldi" else "Not found"
+        buttons = (f'<form method="post" action="{act}"><button name="result" value="skipped" class="small ghost">Skip</button></form>'
+                   f'<form method="post" action="{act}"><button name="result" value="not_found" class="small ghost">{miss}</button></form>'
+                   f'<form method="post" action="{act}"><button name="result" value="added" class="small primary">In cart</button></form>')
+    else:
+        label, cls = RESULT_LABEL[r["status"]]
+        buttons = (f'<span class="made {cls}" style="margin-right:auto">{label}</span>'
+                   f'<form method="post" action="{act}"><button name="result" value="needed" class="small ghost">Undo</button></form>')
+    return (f'<div class="card item shop {r["status"]}"><div><div class="name">{e(r["name"])}</div>'
+            f'<div class="meta">{" · ".join(meta)}</div></div><div class="acts">{buttons}</div></div>')
+
+
+SHOP_JS = """
+document.addEventListener('click',async ev=>{const b=ev.target.closest('#copyprompt');if(!b)return;
+  const t=document.getElementById('prompt');let ok=false;
+  try{await navigator.clipboard.writeText(t.value);ok=true;}catch(e){}
+  if(!ok){t.hidden=false;t.select();try{ok=document.execCommand('copy');}catch(e){}}
+  b.textContent=ok?'✓ Copied: paste it into Claude in Chrome':'Select the text below and copy it';
+  setTimeout(()=>b.textContent='📋 Copy prompt for Claude in Chrome',4000);});
+"""
+
+
+def _shop_page(svc: PantryService) -> str:
+    rows = svc.db.shopping_items()
+    o = svc.s.shopping
+    groups = []
+    for store, title, sub, url in [("aldi", "ALDI", "pickup", o.aldi_url), ("walmart", "Walmart", "the rest", o.walmart_url)]:
+        mine = [r for r in rows if r["store"] == store and r["status"] != "skipped"]
+        todo = sum(1 for r in mine if r["status"] == "needed")
+        body = "".join(_shop_item(r) for r in sorted(mine, key=lambda r: (r["status"] != "needed", r["name"].lower()))) \
+            or '<p class="muted">Nothing for this store.</p>'
+        groups.append(f'<section class="group"><div class="spread"><h2>{title} <span class="muted">· {sub} ({todo} to add)</span></h2>'
+                      f'<a class="btn small ghost" href="{e(url)}" target="_blank" rel="noopener">Open {title} ↗</a></div>'
+                      f'<div class="items">{body}</div></section>')
+    skipped = [r for r in rows if r["status"] == "skipped"]
+    if skipped:
+        groups.append(f'<details class="group"><summary class="muted">Skipped ({len(skipped)})</summary>'
+                      f'<div class="items">{"".join(_shop_item(r) for r in skipped)}</div></details>')
+    todo = sum(1 for r in rows if r["status"] == "needed")
+    prompt = svc.cart_prompt()
+    reminder = ("Weekly reminder: off" if o.reminder_day == "off" else
+                f"Weekly reminder: {DAY_NAME[o.reminder_day]}s at {e(o.reminder_at)}")
+    cta = (f'<div class="card cta"><p style="margin-top:0"><b>Fill the carts with Claude in Chrome.</b> It adds the '
+           f'ALDI pickup items first, then Walmart, and stops before checkout so you can review.</p>'
+           f'<div class="row"><button type="button" id="copyprompt" class="primary">📋 Copy prompt for Claude in Chrome</button>'
+           f'<a class="btn ghost" href="https://claude.ai/new?q={quote(prompt)}" target="_blank" rel="noopener">Start in Claude ↗</a></div>'
+           f'<textarea id="prompt" rows="10" readonly hidden>{e(prompt)}</textarea>'
+           f'<p class="muted" style="margin-bottom:0">{reminder} (<code>shopping.reminder_day</code>). Duet reminds you '
+           f'too, and Claude in Chrome reports back what it couldn\'t find.</p></div>') if todo else \
+          '<div class="card cta"><p class="muted" style="margin:0">Nothing left to add. ✨</p></div>'
+    return f"""<div class="spread"><h2>This week's cart</h2>
+        <form method="post" action="shop/refresh?next=shop"><button class="small">↻ Refresh list</button></form></div>
+      <div id="list">{cta}{"".join(groups)}</div>
+      <details class="card" style="margin-top:16px"><summary><b>+ Add to the list</b></summary>
+        <form method="post" action="shop/items?next=shop" class="form" style="margin-top:12px">
+          <label>What<input name="name" required placeholder="e.g. pizza sauce"></label>
+          <div class="two"><label>How many<input name="quantity" type="number" min="1" step="any" value="1"></label>
+          <label>Where<select name="store"><option value="">ALDI, then Walmart</option><option value="walmart">Walmart only</option></select></label></div>
+          <div><button class="primary">Add</button></div></form></details>
+      <form method="post" action="shop/done?next=shop" style="margin-top:16px"
+        onsubmit="return confirm('Clear this week\\'s list? Do this once the orders are placed.')">
+        <button class="ghost">Done shopping: clear the list</button></form>"""
+
+
 # ---- Pantry tab -----------------------------------------------------------------
 
 def _pantry_item(i: PantryItem, today: date) -> str:
@@ -232,15 +312,7 @@ def _pantry_item(i: PantryItem, today: date) -> str:
       </div></div>"""
 
 
-PANTRY_JS = """
-const chips=[...document.querySelectorAll('[data-f]')],q=document.getElementById('q');
-let f=new URLSearchParams(location.search).get('f')||'all';
-function apply(){const t=q.value.trim().toLowerCase(),items=[...document.querySelectorAll('#list .item')];
-  items.forEach(i=>{i.hidden=!((f==='all'||i.dataset.status===f)&&(!t||i.dataset.name.includes(t)))});
-  document.querySelectorAll('#list .group').forEach(g=>{g.hidden=!g.querySelector('.item:not([hidden])')});
-  chips.forEach(c=>c.classList.toggle('on',c.dataset.f===f));
-  document.getElementById('none').hidden=!items.length||items.some(i=>!i.hidden);}
-chips.forEach(c=>c.onclick=()=>{f=c.dataset.f;apply()});q.oninput=apply;apply();
+LIVE_JS = """
 // Send the card buttons in the background and swap in the updated list, so the page
 // keeps its scroll position and filter. Without JS the forms still post normally.
 document.addEventListener('submit',async ev=>{const form=ev.target;
@@ -250,9 +322,20 @@ document.addEventListener('submit',async ev=>{const form=ev.target;
   try{const r=await fetch(form.action,{method:'POST',body:fd});if(!r.ok)throw new Error(r.status);
     const doc=new DOMParser().parseFromString(await r.text(),'text/html');
     for(const sel of ['#list','.summary']){const a=document.querySelector(sel),n=doc.querySelector(sel);if(a&&n)a.replaceWith(n);}
-    apply();
+    window.afterLive&&afterLive();
   }catch(err){if(b&&b.name){const h=document.createElement('input');h.type='hidden';h.name=b.name;h.value=b.value;form.append(h);}form.submit();}
 });
+"""
+
+PANTRY_JS = """
+const chips=[...document.querySelectorAll('[data-f]')],q=document.getElementById('q');
+let f=new URLSearchParams(location.search).get('f')||'all';
+function apply(){const t=q.value.trim().toLowerCase(),items=[...document.querySelectorAll('#list .item')];
+  items.forEach(i=>{i.hidden=!((f==='all'||i.dataset.status===f)&&(!t||i.dataset.name.includes(t)))});
+  document.querySelectorAll('#list .group').forEach(g=>{g.hidden=!g.querySelector('.item:not([hidden])')});
+  chips.forEach(c=>c.classList.toggle('on',c.dataset.f===f));
+  document.getElementById('none').hidden=!items.length||items.some(i=>!i.hidden);}
+chips.forEach(c=>c.onclick=()=>{f=c.dataset.f;apply()});q.oninput=apply;apply();window.afterLive=apply;
 """
 
 
@@ -464,7 +547,39 @@ def create_app(svc: PantryService) -> FastAPI:
           <p id="none" class="muted" hidden>Nothing matches.</p>
           <p class="muted" style="margin-top:20px">Expired items disappear {svc.s.drop_expired_after_days} days after they
           expire (<code>drop_expired_after_days</code>); purchase history is kept for learning.</p>"""
-        return ui.layout("Pantry · Pantry", "pantry", body, _summary(svc, svc.pantry(), today), PANTRY_JS)
+        return ui.layout("Pantry · Pantry", "pantry", body, _summary(svc, svc.pantry(), today), PANTRY_JS + LIVE_JS)
+
+    @app.get("/shop", response_class=HTMLResponse)
+    async def shop_tab() -> str:
+        try:
+            await svc.refresh_shopping_list()
+        except Exception:
+            log.exception("refreshing the shopping list failed")
+        return ui.layout("Pantry · Shop", "shop", _shop_page(svc), _summary(svc, svc.pantry(), date.today()),
+                         SHOP_JS + LIVE_JS)
+
+    @app.post("/shop/refresh")
+    async def shop_refresh(request: Request):
+        await svc.refresh_shopping_list()
+        return back(request)
+
+    @app.post("/shop/items")
+    async def shop_add(request: Request, name: str = Form(...), quantity: float = Form(1), store: str = Form("")):
+        try:
+            svc.add_to_shopping_list(name, quantity, store=store or None)
+        except ValueError:
+            pass
+        return back(request)
+
+    @app.post("/shop/done")
+    async def shop_done(request: Request):
+        svc.done_shopping()
+        return back(request)
+
+    @app.post("/shop/{item_id}")
+    async def shop_item(request: Request, item_id: int, result: str = Form(...)):
+        svc.report_cart_item(item_id, result)
+        return back(request)
 
     @app.get("/history", response_class=HTMLResponse)
     async def history_tab() -> str:
@@ -495,7 +610,7 @@ def create_app(svc: PantryService) -> FastAPI:
     @app.get("/settings", response_class=HTMLResponse)
     async def settings_tab() -> str:
         today = date.today()
-        alerts = "".join(f'<div class="card" style="border-color:var(--bad)">⚠️ {e(a)}</div>' for a in svc.alerts())
+        alerts = "".join(f'<div class="card" style="border-color:var(--bad)">⚠️ {e(a)}</div>' for a in svc.problems())
         accounts = "".join(
             f'<div class="spread"><span><b>{e(a.name)}</b> <span class="muted">{e(", ".join(a.stores))}</span></span>'
             f'<span class="muted">checked through {e(svc.db.get_state("email_since:" + a.name) or "never")}</span></div>'

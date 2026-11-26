@@ -15,7 +15,7 @@ from datetime import date
 
 e = html.escape
 
-TABS = [("", "Meals"), ("pantry", "Pantry"), ("history", "History"), ("settings", "Settings")]
+TABS = [("", "Meals"), ("pantry", "Pantry"), ("shop", "Shop"), ("history", "History"), ("settings", "Settings")]
 MEAL_ICON = {"Breakfast": "\U0001F373", "Lunch": "\U0001F96A", "Dinner": "\U0001F372", "Snack": "\U0001F34E"}
 STORAGE = [("fridge", "Fridge", "\U0001F9CA"), ("freezer", "Freezer", "❄️"),
            ("pantry", "Pantry", "\U0001F96B"), ("counter", "Counter", "\U0001F9FA")]
@@ -133,6 +133,11 @@ body.dragging-meal,body.dragging-meal *{cursor:grabbing!important}
 .item .left{font-size:13px;font-weight:600;text-align:right}
 .item .acts{grid-column:1/-1;display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
 .item .acts .edit{margin-right:auto}
+.item.shop.added .name,.item.shop.skipped .name{text-decoration:line-through;opacity:.6}
+.item.shop.not_found .name{opacity:.75}
+.cta textarea{width:100%;margin-top:10px;font:13px/1.4 ui-monospace,monospace;padding:10px;border-radius:10px;
+  border:1px solid var(--line);background:var(--card2);color:var(--fg)}
+details.group summary{cursor:pointer;margin:14px 0 6px}
 .form{display:grid;gap:12px;max-width:560px}
 .form label{display:grid;gap:4px;font-weight:600;font-size:14px;min-width:0}
 .form label span.muted{font-weight:400}
@@ -163,6 +168,7 @@ ol.steps li::before{content:counter(s);position:absolute;left:0;top:2px;width:32
   background:var(--accent);color:var(--accent-fg);font-weight:700;display:flex;align-items:center;justify-content:center;font-size:15px}
 body.cooking ol.steps li{font-size:21px}
 @media (max-width:640px){
+  nav.tabs{gap:0}nav.tabs a{padding:9px 10px;font-size:15px}
   h1{font-size:24px}.hero h1{font-size:26px}
   .recipe{grid-template-columns:1fr}
 }

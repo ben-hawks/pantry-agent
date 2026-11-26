@@ -91,6 +91,29 @@ CREATE TABLE IF NOT EXISTS meal_votes (
     at TEXT NOT NULL,
     PRIMARY KEY (suggestion_id, person)
 );
+-- The weekly cart list. Rows stay until "done shopping" archives them.
+CREATE TABLE IF NOT EXISTS shopping_items (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    search_term TEXT,                -- what to type in the store's search (from past receipts)
+    quantity REAL NOT NULL DEFAULT 1,
+    why TEXT,
+    source TEXT NOT NULL,            -- restock | meal | added
+    product_id INTEGER,
+    store TEXT NOT NULL,             -- aldi | walmart: where to try (next)
+    status TEXT NOT NULL DEFAULT 'needed',  -- needed | added | not_found | skipped
+    note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    archived_at TEXT
+);
+-- Items a store didn't have, so next week's list goes straight to the fallback.
+CREATE TABLE IF NOT EXISTS store_misses (
+    name TEXT NOT NULL,
+    store TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (name, store)
+);
 CREATE TABLE IF NOT EXISTS sync_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -141,6 +164,54 @@ class Database:
     def execute(self, sql: str, params: Iterable[Any] = ()) -> int:
         with self._lock, self._conn:
             return self._conn.execute(sql, tuple(params)).lastrowid
+
+    # ---- shopping list ------------------------------------------------------
+
+    def shopping_items(self, include_archived: bool = False) -> list[sqlite3.Row]:
+        where = "" if include_archived else "WHERE archived_at IS NULL"
+        return self.query(f"SELECT * FROM shopping_items {where} ORDER BY store, status, lower(name)")
+
+    def shopping_item(self, item_id: int) -> sqlite3.Row | None:
+        rows = self.query("SELECT * FROM shopping_items WHERE id = ?", (item_id,))
+        return rows[0] if rows else None
+
+    def add_shopping_item(self, *, name: str, store: str, source: str, quantity: float = 1,
+                          search_term: str | None = None, why: str | None = None,
+                          product_id: int | None = None) -> int:
+        return self.execute(
+            "INSERT INTO shopping_items (name, search_term, quantity, why, source, product_id, store, "
+            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (name, search_term, quantity, why, source, product_id, store, _now(), _now()))
+
+    def update_shopping_item(self, item_id: int, **fields: Any) -> None:
+        fields["updated_at"] = _now()
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        self.execute(f"UPDATE shopping_items SET {cols} WHERE id = ?", (*fields.values(), item_id))
+
+    def archive_shopping_list(self) -> int:
+        n = len(self.shopping_items())
+        self.execute("UPDATE shopping_items SET archived_at = ? WHERE archived_at IS NULL", (_now(),))
+        return n
+
+    def record_store_miss(self, name: str, store: str) -> None:
+        self.execute("INSERT INTO store_misses (name, store, at) VALUES (?, ?, ?) "
+                     "ON CONFLICT(name, store) DO UPDATE SET at = excluded.at", (name.lower(), store, _now()))
+
+    def store_misses(self, store: str) -> set[str]:
+        return {r["name"] for r in self.query("SELECT name FROM store_misses WHERE store = ?", (store,))}
+
+    def last_raw_name(self, product_id: int, store: str) -> str | None:
+        """The product's name on that store's most recent receipt: the best search term."""
+        rows = self.query("SELECT pi.raw_name FROM purchase_items pi JOIN receipts r ON r.id = pi.receipt_id "
+                          "WHERE pi.product_id = ? AND r.store = ? ORDER BY r.purchased_at DESC, pi.id DESC "
+                          "LIMIT 1", (product_id, store))
+        return rows[0]["raw_name"] if rows else None
+
+    def usual_quantity(self, product_id: int) -> float:
+        rows = self.query("SELECT pi.quantity FROM purchase_items pi JOIN receipts r ON r.id = pi.receipt_id "
+                          "WHERE pi.product_id = ? ORDER BY r.purchased_at DESC LIMIT 1", (product_id,))
+        q = rows[0]["quantity"] if rows else 1
+        return q if q and q >= 1 and q == int(q) else 1  # weighed items (2.3 lb) count as 1
 
     # ---- sync state ---------------------------------------------------------
 

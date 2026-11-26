@@ -11,7 +11,9 @@ approval rule is met (default: everyone says yes).
 from __future__ import annotations
 
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
@@ -38,8 +40,19 @@ After a planned meal's day has passed, meals_to_confirm lists the ones nobody ha
 whether they made it (and how it was), then call report_meal; if they did, the pantry items it used
 up come off the pantry list. Unanswered meals are assumed made after a while.
 
+Weekly groceries: ALDI is preferred (a pickup order on ALDI's own site), with Walmart for anything ALDI
+doesn't have. When alerts says the cart is ready, remind your person and offer the prompt from
+get_cart_list for them to paste into Claude in Chrome, which fills the carts in their own browser.
+If you are Claude in Chrome doing that, call report_cart_items when done. Never check out or pay.
+
 The household may have turned off Pantry Agent's phone notifications so you can handle this in chat.
 When you check in, also call alerts and tell your person about anything it returns."""
+
+
+class CartResult(BaseModel):
+    item_id: int
+    result: Literal["added", "not_found", "skipped", "needed"]
+    note: str = Field("", description="e.g. what was substituted")
 
 
 def build_provider(svc: PantryService) -> PantryOAuthProvider:
@@ -168,6 +181,32 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         except ValueError as err:
             return f"not added: {err}"
         return f"added {quantity:g} × {canonical}"
+
+    @mcp.tool(description="This week's grocery cart list: ALDI (pickup on ALDI's site) first, Walmart for "
+                          "the rest, with search terms from past receipts and a ready-made `prompt` for Claude "
+                          "in Chrome. Refreshes the list with anything newly needed.")
+    async def get_cart_list() -> dict[str, Any]:
+        await svc.refresh_shopping_list()
+        return {**svc.cart_list(), "prompt": svc.cart_prompt()}
+
+    @mcp.tool(description="Report what happened to cart list items: added (in the cart), not_found (the store "
+                          "doesn't carry it; ALDI misses move to the Walmart list), skipped, or needed (undo).")
+    def report_cart_items(results: list[CartResult]) -> list[str]:
+        return [svc.report_cart_item(r.item_id, r.result, r.note) for r in results]
+
+    @mcp.tool(description="Put something on this week's grocery list. store is aldi or walmart; leave it out "
+                          "to try ALDI first.")
+    def add_to_shopping_list(name: str, quantity: float = 1, why: str = "", store: str | None = None) -> str:
+        try:
+            svc.add_to_shopping_list(name, quantity, why, store)
+        except ValueError as err:
+            return f"not added: {err}"
+        return f"added {quantity:g} × {name} to the list"
+
+    @mcp.tool(description="Finish this week's shopping: clears the cart list. Call only when your person says "
+                          "they've placed the orders.")
+    def done_shopping() -> str:
+        return f"cleared {svc.done_shopping()} item(s)"
 
     @mcp.tool(description="Correct the pantry estimate. kind is used_up, tossed, still_have, or set_quantity "
                           "(with `quantity`: how many are left, e.g. 1 of the 2 gallons of milk).")

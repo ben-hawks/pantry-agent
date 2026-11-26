@@ -21,6 +21,14 @@ class EmailAccount(BaseModel):
     stores: list[Store] = Field(default_factory=lambda: ["walmart", "costco", "aldi"])
 
 
+class ShoppingOptions(BaseModel):
+    """The weekly cart: ALDI first (pickup on ALDI's own site), Walmart for what ALDI lacks."""
+    reminder_day: Literal["off", "mon", "tue", "wed", "thu", "fri", "sat", "sun"] = "sat"
+    reminder_at: str = "09:13"
+    aldi_url: str = "https://www.aldi.us"
+    walmart_url: str = "https://www.walmart.com"
+
+
 class CostcoOptions(BaseModel):
     enabled: bool = False
     lookback_days: int = 180
@@ -100,6 +108,7 @@ class Settings(BaseModel):
     ha_notifications: Literal["all", "alerts_only", "off"] = "all"
     meal_followup_at: str = "09:07"  # the morning after a planned meal, ask "did you make it?"
     assume_meal_made_after_hours: int = 24  # no answer by then counts as made; 0 = only explicit answers
+    shopping: ShoppingOptions = Field(default_factory=ShoppingOptions)
     mcp: McpOptions = Field(default_factory=McpOptions)
 
     # Not user options: runtime paths and HA access.

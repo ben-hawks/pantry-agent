@@ -80,6 +80,27 @@ You can also answer in the Pantry panel's **How were these?** list, or through C
 
 To add something that didn't come on a receipt (farm stand eggs, garden tomatoes, a gift), use **+ Add item** on the Pantry tab, or tell your Claude: the connector's `add_pantry_item` tool does the same. Leave storage and shelf life blank and they're filled in the way receipt items are.
 
+## Weekly groceries: ALDI pickup first, then Walmart
+
+The **Shop** tab builds this week's list from:
+- regular buys that are probably out or running out;
+- what planned meals in the next week still need;
+- anything you, Megan or your Claudes add.
+
+Each item shows the name from your last receipt, e.g. "Friendly Farms 2% Milk", so searches find the product you usually buy.
+
+**Filling the carts.** Tap **Copy prompt for Claude in Chrome** and paste it into Claude in Chrome's side panel (or use **Start in Claude**).
+1. It adds the ALDI items as a pickup order on ALDI's own site.
+2. Then it adds the Walmart items, plus anything ALDI didn't have.
+3. It stops before checkout so you can review and pay yourself.
+4. If it has the Pantry Agent connector, it reports back with `report_cart_items`. Otherwise mark items on the Shop tab with **In cart**, **Not at ALDI** or **Skip**.
+
+Items ALDI doesn't carry move to the Walmart list, and next week they go straight there.
+
+**Reminder.** Once a week (`shopping.reminder_day`, default Saturday, at `shopping.reminder_at`), the list is refreshed and you get a phone notification. Your Duet also mentions it when it checks `alerts`, until everything is in a cart. Duet can't drive your browser, so it hands you the prompt.
+
+When the orders are placed, tap **Done shopping** (or tell your Claude). The connector tools are `get_cart_list`, `report_cart_items`, `add_to_shopping_list` and `done_shopping`.
+
 ## Claude Duet: both of you deciding together
 
 Claude Duet has no inbound API, but it reads the connectors on your Claude account every few hours. Pantry Agent exposes an MCP connector. Each of you adds it to your **own** Claude account and signs in with your **own Home Assistant login**, and then your Duet can:

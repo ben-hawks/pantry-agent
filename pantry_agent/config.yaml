@@ -1,5 +1,5 @@
 name: Pantry Agent
-version: "0.8.0"
+version: "0.9.0"
 slug: pantry_agent
 description: >-
   Pulls grocery history from Walmart, Costco and Aldi (email, costco.com and
@@ -49,6 +49,11 @@ options:
   meal_followup_at: "09:07"
   ha_notifications: all
   assume_meal_made_after_hours: 24
+  shopping:
+    reminder_day: sat
+    reminder_at: "09:13"
+    aldi_url: https://www.aldi.us
+    walmart_url: https://www.walmart.com
   mcp:
     enabled: false
     port: 8100
@@ -97,6 +102,11 @@ schema:
   meal_followup_at: match(^\d{2}:\d{2}$)
   ha_notifications: list(all|alerts_only|off)
   assume_meal_made_after_hours: int(0,168)
+  shopping:
+    reminder_day: list(off|mon|tue|wed|thu|fri|sat|sun)
+    reminder_at: match(^\d{2}:\d{2}$)
+    aldi_url: "url?"
+    walmart_url: "url?"
   mcp:
     enabled: bool
     port: port

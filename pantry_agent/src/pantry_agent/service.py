@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import date, datetime, time as dtime, timedelta
+import os
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 
 from . import preferences
@@ -462,7 +463,12 @@ class PantryService:
         return pid, canonical
 
     def alerts(self) -> list[str]:
-        """Problems that need a person to act, for each person's Claude to mention."""
+        """What each person's Claude should mention: problems, plus the weekly cart nudge."""
+        nudge = self.cart_nudge()
+        return self.problems() + ([nudge] if nudge else [])
+
+    def problems(self) -> list[str]:
+        """Problems that need a person to act."""
         out = []
         status = self.db.get_state("costco_status") or ""
         if self.s.costco.enabled and status == "sign-in expired":
@@ -471,6 +477,18 @@ class PantryService:
         elif self.s.costco.enabled and status.startswith("error"):
             out.append(f"Costco import is failing ({status}); check the Pantry Agent add-on log.")
         return out
+
+    def cart_nudge(self) -> str | None:
+        """For three days after the weekly reminder, while items still need adding."""
+        sent = self.db.get_state("cart_reminder_sent_at")
+        if not sent or self.now() - datetime.fromisoformat(sent) >= timedelta(days=3):
+            return None
+        todo = sum(1 for r in self.db.shopping_items() if r["status"] == "needed")
+        if not todo:
+            return None
+        return (f"This week's grocery cart is ready to fill: {todo} item(s), ALDI pickup first and Walmart for "
+                "the rest. Remind your person to fill it with Claude in Chrome (get_cart_list has the list and a "
+                "ready-made prompt to paste).")
 
     def meals_to_confirm(self) -> list[dict]:
         out = []
@@ -548,6 +566,164 @@ class PantryService:
         self.db.update_suggestion_payload(sid, idea)
         # Moving a meal into the future reopens "did you make it?"; follow-ups go by the new day.
         self.db.set_meal_field(sid, date=new_date, followup_sent_at=None)
+
+    # ---- weekly cart (ALDI pickup first, Walmart for the rest) ----------------------
+
+    STORES = ("aldi", "walmart")
+    STORE_LABEL = {"aldi": "ALDI", "walmart": "Walmart"}
+    WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+    def _cart_store(self, name: str) -> str:
+        return "walmart" if name.lower() in self.db.store_misses("aldi") else "aldi"
+
+    def _search_term(self, product_id: int | None, store: str) -> str | None:
+        if product_id is None:
+            return None
+        return self.db.last_raw_name(product_id, store) or self.db.last_raw_name(product_id, "aldi") \
+            or self.db.last_raw_name(product_id, "walmart")
+
+    async def refresh_shopping_list(self) -> int:
+        """Put what's needed now on the open list: regular buys that are out or running out,
+        and what planned meals in the next week still need. Returns how many were added."""
+        today = self.now().date()
+        have = {r["name"].lower() for r in self.db.shopping_items()}
+        # Last week's order: still "out" in the pantry until its receipt arrives, so don't re-add it.
+        since = (datetime.now(timezone.utc) - timedelta(days=6)).isoformat(timespec="seconds")  # archived_at is UTC
+        have |= {r["name"].lower() for r in self.db.query(
+            "SELECT name FROM shopping_items WHERE archived_at >= ?", (since,))}
+        added = 0
+        items = self.pantry()
+        for i in restock_candidates(items, today):
+            if i.name.lower() in have:
+                continue
+            store = self._cart_store(i.name)
+            why = "probably out" if i.status == "likely_out" or not i.runs_out_on else \
+                f"runs out around {_day(i.runs_out_on.isoformat())}"
+            if i.usual_store not in self.STORES:
+                why += f" (usually from {i.usual_store.title()})"
+            self.db.add_shopping_item(name=i.name, store=store, source="restock", product_id=i.product_id,
+                                      quantity=self.db.usual_quantity(i.product_id), why=why,
+                                      search_term=self._search_term(i.product_id, store))
+            have.add(i.name.lower())
+            added += 1
+        until = (today + timedelta(days=7)).isoformat()
+        for row in self.db.query("SELECT id FROM meal_suggestions WHERE status = 'accepted' AND date >= ? "
+                                 "AND date <= ? ORDER BY date", (today.isoformat(), until)):
+            _, idea = self.db.get_suggestion(row["id"])
+            for need in idea.missing_items:
+                if need.lower() in have:
+                    continue
+                product = self.db.product_by_exact_name(need)
+                pid = product["id"] if product else None
+                store = self._cart_store(need)
+                self.db.add_shopping_item(name=need, store=store, source="meal", product_id=pid,
+                                          why=f"for {idea.name} ({_day(idea.date)})",
+                                          search_term=self._search_term(pid, store))
+                have.add(need.lower())
+                added += 1
+        return added
+
+    def add_to_shopping_list(self, name: str, quantity: float = 1, why: str = "", store: str | None = None) -> int:
+        name = " ".join(name.split())
+        if not name:
+            raise ValueError("name is empty")
+        product = self.db.product_by_exact_name(name)
+        pid = product["id"] if product else None
+        store = store if store in self.STORES else self._cart_store(name)
+        return self.db.add_shopping_item(name=name, store=store, source="added", quantity=quantity or 1,
+                                         why=why or None, product_id=pid,
+                                         search_term=self._search_term(pid, store))
+
+    def report_cart_item(self, item_id: int, result: str, note: str = "") -> str:
+        """result: added (in the cart), not_found (the store doesn't have it: ALDI misses move
+        to the Walmart list and are remembered), skipped, or needed (undo)."""
+        row = self.db.shopping_item(item_id)
+        if row is None or row["archived_at"]:
+            return f"item {item_id}: not on the current list"
+        label = self.STORE_LABEL.get(row["store"], row["store"])
+        if result == "not_found" and row["store"] == "aldi":
+            self.db.record_store_miss(row["name"], "aldi")
+            self.db.update_shopping_item(item_id, store="walmart", status="needed", note=note or "not at ALDI",
+                                         search_term=self._search_term(row["product_id"], "walmart")
+                                         or row["search_term"])
+            return f"{row['name']}: not at ALDI, moved to the Walmart list"
+        if result not in ("added", "not_found", "skipped", "needed"):
+            return f"item {item_id}: result must be added, not_found, skipped or needed"
+        self.db.update_shopping_item(item_id, status=result, note=note or None)
+        return {"added": f"{row['name']}: in the {label} cart", "not_found": f"{row['name']}: not at {label}",
+                "skipped": f"{row['name']}: skipped", "needed": f"{row['name']}: back on the list"}[result]
+
+    def done_shopping(self) -> int:
+        """Archive this week's list (the next refresh starts a new one)."""
+        self.db.set_state("cart_reminder_sent_at", "")
+        return self.db.archive_shopping_list()
+
+    def cart_list(self) -> dict:
+        rows = self.db.shopping_items()
+        def item(r):
+            return {"id": r["id"], "name": r["name"], "search_for": r["search_term"] or r["name"],
+                    "quantity": r["quantity"], "why": r["why"], "note": r["note"]}
+        out = {}
+        for store in self.STORES:
+            mine = [r for r in rows if r["store"] == store]
+            out[store] = {"site": getattr(self.s.shopping, f"{store}_url"),
+                          "to_add": [item(r) for r in mine if r["status"] == "needed"],
+                          "in_cart": [item(r) for r in mine if r["status"] == "added"],
+                          "not_found": [item(r) for r in mine if r["status"] == "not_found"]}
+        out["aldi"]["how"] = "pickup order on ALDI's own site"
+        out["skipped"] = [item(r) for r in rows if r["status"] == "skipped"]
+        return out
+
+    def cart_prompt(self) -> str:
+        """A ready-made request for Claude in Chrome."""
+        cart = self.cart_list()
+        def lines(store):
+            return "\n".join(f"- [item {i['id']}] {i['quantity']:g} × {i['search_for']}"
+                             + (f" (our name: {i['name']})" if i["search_for"].lower() != i["name"].lower() else "")
+                             for i in cart[store]["to_add"]) or "- (nothing)"
+        return f"""Please fill our grocery carts in my browser. Do NOT check out, pay or place an order: stop once the items are in the carts so I can review them.
+
+1. ALDI first, as a pickup order on ALDI's own site ({cart['aldi']['site']}). Check that it's set to pickup at our usual store. Add:
+{lines('aldi')}
+
+2. Then Walmart ({cart['walmart']['site']}), with anything ALDI didn't have added to this list:
+{lines('walmart')}
+
+For each item, search for it and add the quantity shown. The names come from our past receipts, so prefer that exact product. If it isn't there, pick the closest match of similar size, store brand is fine. If nothing reasonable comes up, skip it.
+
+When you're done, tell me what went in each cart, what you substituted, and what you couldn't find. If you have the Pantry Agent tools, also call report_cart_items with each item number and its result (added, not_found or skipped), so items ALDI didn't have move to the Walmart list."""
+
+    def panel_path(self) -> str:
+        """The Pantry panel inside Home Assistant (for notification links)."""
+        host = os.environ.get("HOSTNAME", "5ed1058b-pantry-agent")
+        return f"/hassio/ingress/{host.replace('-', '_')}"
+
+    async def cart_reminder(self) -> bool:
+        """Once a week on shopping.reminder_day at reminder_at: refresh the list and remind the
+        household (phone notification, and each person's Claude through alerts)."""
+        o = self.s.shopping
+        now = self.now()
+        if o.reminder_day == "off" or self.WEEKDAYS[now.weekday()] != o.reminder_day:
+            return False
+        h, m = map(int, o.reminder_at.split(":"))
+        week = now.date().isoformat()
+        if now.time() < dtime(h, m) or self.db.get_state("cart_reminder_day") == week:
+            return False
+        self.db.set_state("cart_reminder_day", week)
+        await self.refresh_shopping_list()
+        cart = self.cart_list()
+        n_aldi, n_wm = len(cart["aldi"]["to_add"]), len(cart["walmart"]["to_add"])
+        if not n_aldi + n_wm:
+            log.info("cart reminder: nothing to buy this week")
+            return False
+        self.db.set_state("cart_reminder_sent_at", now.isoformat(timespec="seconds"))
+        parts = [f"{n_aldi} for ALDI pickup" if n_aldi else "", f"{n_wm} for Walmart" if n_wm else ""]
+        await self._notify_all("Time to fill the grocery cart",
+                               f"{' and '.join(p for p in parts if p)}. Open the Shop tab, copy the prompt and "
+                               f"paste it into Claude in Chrome.",
+                               actions=[{"action": "URI", "title": "Open the list", "uri": self.panel_path()}],
+                               tag="pantry-cart")
+        return True
 
     async def run_locked(self, name: str, coro_fn):
         self.jobs[name] = "waiting"
