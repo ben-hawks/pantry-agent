@@ -50,6 +50,11 @@ class NormalizedProduct(BaseModel):
     shelf_life_days: int = Field(description="Typical days until it should be eaten or tossed, unopened, in that storage (USDA FoodKeeper style). Non-food: typical days a household takes to use one unit.")
     opened_shelf_life_days: int | None = Field(description="Days it lasts once opened, if meaningfully different.")
     servings_per_unit: float | None = Field(description="Rough household servings in one unit, for food.")
+    unit: str | None = Field(None, description=(
+        "What a quantity of 1 counts, when it isn't just '1 item': 'lb' for things sold by weight (weighed "
+        "receipt lines, loose meat or produce), or the container when one bought unit is one of them ('gal', "
+        "'bag', 'can', 'box', 'jar', 'loaf', 'carton', 'pack'). For something added by hand, the unit its name "
+        "implies ('breasts' for chicken breasts counted one by one, 'lb' for ground beef). Null for plain items."))
 
 
 class NormalizedBatch(BaseModel):

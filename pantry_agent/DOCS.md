@@ -70,7 +70,7 @@ Ideas saved before 0.5.0 have no steps. Their recipe page has a **Write the reci
 
 ## After a meal: did you make it?
 
-Each meal idea lists the pantry items it **uses up entirely** (the pack of ground beef, the 8 oz of mushrooms), and **how much it uses** of things you have a counted amount of: 2 of your "4 lb" of chicken, 3 of 12 eggs. Claude sees those amounts, in each item's unit, when it plans. Staples it only dips into (rice, spices, a splash of milk) are left alone. The morning after a planned meal (`meal_followup_at`, default 09:07) you get a notification:
+Each meal idea lists the pantry items it **uses up entirely** (the pack of ground beef, the 8 oz of mushrooms), and **how much it uses** of things you have a counted amount of: 2 of your "4 lb" of chicken, 3 of 12 eggs. Claude sees those amounts, in each item's unit, when it plans. The meal cards and recipe page show them too: each pantry item with "· all" or "· 1.5 lb". Staples it only dips into (rice, spices, a splash of milk) are left alone. The morning after a planned meal (`meal_followup_at`, default 09:07) you get a notification:
 
 - **Made it:** used-up items come off the pantry list, dated the day of the meal, so groceries bought since are unaffected, and the partial amounts come off what's on hand (4 lb of chicken becomes 2 lb). Then "How was it?" (**Loved it / It was OK / Not again**) feeds the household's preferences.
 - **Didn't make it:** nothing changes; the ingredients stay available for future ideas.
@@ -82,7 +82,7 @@ To add something that didn't come on a receipt (farm stand eggs, garden tomatoes
 
 Your Claude can also look up and fix pantry details in chat. `get_pantry` shows where each item is kept, how many are on hand and when it'll be gone (search by name). `edit_pantry_item` changes where it's kept, how long it lasts, its category or name, so "we keep the bread in the freezer" sticks for future loaves too.
 
-**Units and quantities.** Each item can have an optional **unit** (Edit page, "+ Add item", or your Claude). Its quantity then counts in that unit, e.g. "4 lb" of chicken breasts instead of 4 packs, on the pantry list, the Shop list and the Claude in Chrome prompt. For an item counted in pounds, weighed receipt lines count their weight. On an item's Edit page you can type how many are left, or use − / +.
+**Units and quantities.** Each item can have an optional **unit** (Edit page, "+ Add item", or your Claude). When you add something and leave the unit blank, Claude suggests one ("lb" for ground beef, "breasts" for chicken breasts); new items from receipts get one only when it matches how the receipt counts them ("lb" for weighed items). Its quantity then counts in that unit, e.g. "4 lb" of chicken breasts instead of 4 packs, on the pantry list, the Shop list and the Claude in Chrome prompt. For an item counted in pounds, weighed receipt lines count their weight. On an item's Edit page you can type how many are left, or use − / +.
 
 ## Barcode scanning
 

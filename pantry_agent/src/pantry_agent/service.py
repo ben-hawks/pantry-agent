@@ -573,8 +573,8 @@ class PantryService:
                        shelf_life_days: int | None = None, store: str = "other",
                        purchased_at: str | None = None, unit: str | None = None) -> tuple[int, str]:
         """Add something that didn't come on a receipt. Reuses an existing product of that
-        name; otherwise Claude fills in category, storage and shelf life (what you entered
-        wins), with plain defaults if Claude is unavailable. Returns (product id, name)."""
+        name; otherwise Claude fills in category, storage, shelf life and a unit (what you
+        entered wins), with plain defaults if Claude is unavailable. Returns (product id, name)."""
         from .models import NormalizedProduct
 
         name = name.strip()
@@ -604,7 +604,8 @@ class PantryService:
                 storage=where,
                 shelf_life_days=shelf_life_days or (guess.shelf_life_days if guess else self.DEFAULT_SHELF_LIFE[where]),
                 opened_shelf_life_days=guess.opened_shelf_life_days if guess else None,
-                servings_per_unit=guess.servings_per_unit if guess else None)
+                servings_per_unit=guess.servings_per_unit if guess else None,
+                unit=guess.unit if guess else None)
             # Claude may map it onto an existing product ("Farm eggs" -> "large eggs").
             pid = self.db.upsert_product("manual", product)
             canonical = product.canonical_name

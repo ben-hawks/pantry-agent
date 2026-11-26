@@ -65,11 +65,11 @@ UNIT_SUGGESTIONS = ["lb", "oz", "gal", "qt", "ct", "dozen", "pack", "bag", "box"
                     "breasts", "thighs", "fillets"]
 
 
-def _unit_field(value: str = "") -> str:
+def _unit_field(value: str = "", placeholder: str = "items") -> str:
     opts = "".join(f'<option value="{u}">' for u in UNIT_SUGGESTIONS)
     return (f'<label>Unit <span class="muted">optional, e.g. lb or breasts</span>'
             f'<input name="unit" list="units" maxlength="20" autocomplete="off" value="{e(value or "")}"'
-            f' placeholder="items"></label><datalist id="units">{opts}</datalist>')
+            f' placeholder="{e(placeholder)}"></label><datalist id="units">{opts}</datalist>')
 
 
 # ---- shared pieces ------------------------------------------------------------
@@ -109,7 +109,17 @@ def _made_buttons(sid: int) -> str:
 
 # ---- Meals tab ------------------------------------------------------------------
 
-def _meal_card(svc: PantryService, row, status_by_name: dict[str, str], today: date) -> str:
+def _use_labels(idea, units: dict[str, str]) -> dict[str, str]:
+    """Pantry item -> how much of it the meal takes ('all', '1.5 lb', '3')."""
+    out = {name.lower(): "all" for name in idea.uses_up}
+    for u in idea.uses_some:
+        unit = units.get(u.item.lower(), "")
+        out[u.item.lower()] = f"{u.amount:g} {unit}".strip()
+    return out
+
+
+def _meal_card(svc: PantryService, row, status_by_name: dict[str, str], today: date,
+               units: dict[str, str] | None = None) -> str:
     found = svc.db.get_suggestion(row["id"])
     if not found:
         return ""
@@ -119,12 +129,17 @@ def _meal_card(svc: PantryService, row, status_by_name: dict[str, str], today: d
     if idea.servings:
         badges += f' <span class="badge">\U0001F465 {idea.servings}</span>'
     chips = []
-    for name in idea.uses_pantry_items:
+    amounts = _use_labels(idea, units or {})
+    names = list(idea.uses_pantry_items)
+    names += [u.item for u in idea.uses_some if u.item.lower() not in {n.lower() for n in names}]
+    for name in names:
         st = status_by_name.get(name.lower(), "")
         cls = "warn" if st == "use_soon" else ("bad" if st in ("expired", "likely_out") else "")
         mark = " ⏳" if st == "use_soon" else ""
-        title = ' title="Uses it up"' if name in idea.uses_up else ""
-        chips.append(f'<span class="chip {cls}"{title}>{e(name)}{mark}</span>')
+        amount = amounts.get(name.lower())
+        label = f' <span class="amt">· {e(amount)}</span>' if amount else ""
+        title = ' title="Uses it up"' if amount == "all" else (f' title="Uses {e(amount)}"' if amount else "")
+        chips.append(f'<span class="chip {cls}"{title}>{e(name)}{label}{mark}</span>')
     buy = f'<div class="buy">\U0001F6D2 Need to buy: {e(", ".join(idea.missing_items))}</div>' if idea.missing_items else ""
     votes = ""
     people = svc.s.mcp.names
@@ -538,7 +553,7 @@ def _new_item_page(svc: PantryService, error: str = "") -> str:
         <label>What is it? <input name="name" required placeholder="e.g. farm eggs, dozen" autocomplete="off"></label>
         <div class="two">
           <label>How many <input name="quantity" type="number" min="0.01" step="any" value="1"></label>
-          {_unit_field()}
+          {_unit_field(placeholder="auto: Claude suggests one")}
           <label>Got it on <input name="purchased_at" type="date" value="{today.isoformat()}" max="{today.isoformat()}"></label>
         </div>
         <div class="two">
@@ -664,6 +679,11 @@ def _recipe_page(svc: PantryService, sid: int) -> str | None:
     extras = []
     if idea.uses_up:
         extras.append(f"<p><b>Uses up</b> {''.join(f'<span class=chip>{e(x)}</span> ' for x in idea.uses_up)}</p>")
+    if idea.uses_some:
+        units = {i.name.lower(): i.unit for i in svc.pantry() if i.unit}
+        some = "".join(f'<span class="chip">{e(u.item)} <span class="amt">· {e(f"{u.amount:g} {units.get(u.item.lower(), chr(32))}".strip())}</span></span> '
+                       for u in idea.uses_some)
+        extras.append(f"<p><b>Uses from the pantry</b> {some}</p>")
     if idea.missing_items:
         extras.append(f"<p><b>\U0001F6D2 Need to buy</b> {''.join(f'<span class=\"chip warn\">{e(x)}</span> ' for x in idea.missing_items)}</p>")
     body = f"""<p class="noprint" style="margin-top:14px"><a href="../">&larr; Pantry</a></p>
@@ -699,7 +719,8 @@ def create_app(svc: PantryService) -> FastAPI:
         today = date.today()
         items = svc.pantry()
         status_by_name = {i.name.lower(): i.status for i in items}
-        cards = "".join(_meal_card(svc, r, status_by_name, today) for r in
+        units = {i.name.lower(): i.unit for i in items if i.unit}
+        cards = "".join(_meal_card(svc, r, status_by_name, today, units) for r in
                         sorted(svc.db.suggestions("pending"), key=lambda r: (r["date"], MEAL_ORDER.get(r["meal_type"], 9))))
         body = f"""<div class="spread"><h2>Meal plan</h2>
             <div class="row">{_job_button(svc, "plan_week", "\U0001F5D3️ Plan next week", "Planning next week…", "", "")}

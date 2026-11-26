@@ -70,3 +70,39 @@ async def test_followup_mentions_partial_amounts(svc):  # noqa: F811
     await svc.meal_followups()
     [body] = [b for p, b in svc.ha_calls if "/services/notify/" in p]
     assert "I'll take broccoli, 2 of the chicken breasts off the pantry list." in body["message"]
+
+
+async def test_meal_card_and_recipe_show_amounts(svc):  # noqa: F811
+    import httpx
+    from pantry_agent.web import create_app
+    no_claude(svc)
+    await svc.add_item("chicken breasts", 4, unit="lb")
+    await svc.add_item("broccoli", 1)
+    idea = meal(day=1, uses_up=["broccoli"], uses_some=[("chicken breasts", 1.5)])
+    idea.uses_pantry_items = ["broccoli"]  # chicken only in uses_some: still gets a chip
+    sid = svc.db.add_suggestion(idea)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(svc)), base_url="http://p") as http:
+        page = (await http.get("/")).text
+        assert 'broccoli <span class="amt">· all</span>' in page
+        assert 'chicken breasts <span class="amt">· 1.5 lb</span>' in page and 'title="Uses 1.5 lb"' in page
+        recipe = (await http.get(f"/recipes/{sid}")).text
+        assert "Uses from the pantry" in recipe and "· 1.5 lb" in recipe
+
+
+async def test_claude_suggests_a_unit_but_typed_wins(svc):  # noqa: F811
+    from pantry_agent.models import NormalizedBatch, NormalizedProduct
+
+    def normalize(store, raw, known):
+        return NormalizedBatch(products=[NormalizedProduct(
+            raw_name=n, canonical_name=n.lower(), category="meat_seafood", is_food=True, storage="fridge",
+            shelf_life_days=3, opened_shelf_life_days=None, servings_per_unit=None,
+            unit="lb" if "ground" in n.lower() else "breasts") for n in raw])
+    svc.claude.normalize = normalize
+    await svc.add_item("Ground beef", 2)
+    await svc.add_item("Chicken breasts", 4, unit="pack")
+    units = {i.name: i.unit for i in svc.pantry()}
+    assert units == {"ground beef": "lb", "chicken breasts": "pack"}
+    import httpx
+    from pantry_agent.web import create_app
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(svc)), base_url="http://p") as http:
+        assert 'placeholder="auto: Claude suggests one"' in (await http.get("/items/new")).text

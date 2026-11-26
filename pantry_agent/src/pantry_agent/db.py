@@ -345,9 +345,10 @@ class Database:
             else:
                 pid = self._conn.execute(
                     "INSERT INTO products (name, category, is_food, storage, shelf_life_days, "
-                    "opened_shelf_life_days, servings_per_unit) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "opened_shelf_life_days, servings_per_unit, unit) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (p.canonical_name, p.category, int(p.is_food), p.storage, p.shelf_life_days,
-                     p.opened_shelf_life_days, p.servings_per_unit),
+                     p.opened_shelf_life_days, p.servings_per_unit,
+                     " ".join((p.unit or "").split())[:20] or None),
                 ).lastrowid
             self._conn.execute(
                 "INSERT OR REPLACE INTO product_aliases (store, raw_name, product_id) VALUES (?, ?, ?)",
