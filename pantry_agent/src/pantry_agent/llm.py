@@ -14,7 +14,7 @@ from typing import TypeVar
 import anthropic
 from pydantic import BaseModel
 
-from .models import DealPicks, ExtractedReceipt, MenuPlan, NormalizedBatch, Recipe, ShoppingAdvice
+from .models import DealPicks, RecipeFit, ExtractedReceipt, MenuPlan, NormalizedBatch, Recipe, ShoppingAdvice
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
@@ -53,6 +53,8 @@ RECIPE_SYSTEM = """You write home recipes for a household's planned meal. Use th
 (they're from their pantry), add amounts for the household's usual number of servings (2-4 unless their
 notes say otherwise), and write clear steps a home cook can follow without looking
 anything up: one action per step, with times, temperatures and doneness cues."""
+
+FIT_SYSTEM = """A household is planning to cook one of their own recipes. Compare its ingredients with what's in their pantry (amounts on hand are shown in each item's unit) and say which pantry items it uses, what they need to buy, which pantry items it finishes, and how much it uses of the others."""
 
 DEALS_SYSTEM = """You help a household save money on groceries. From this week's ads, pick the deals worth their attention: food and household items they buy regularly (best when the sale price beats what they usually pay), things their planned meals need, and a few new items that fit what they like. Skip general merchandise, things they never buy, and anything their notes say they avoid. At most 15 picks, best savings first; if nothing is worthwhile, pick nothing."""
 
@@ -130,10 +132,19 @@ class Claude:
 
     # ---- planning ---------------------------------------------------------------
 
+    def fit_recipe(self, *, pantry: str, name: str, ingredients: list[str]) -> RecipeFit:
+        text = (f"<pantry>\n{pantry}\n</pantry>\n\nRecipe: {name}\nIngredients:\n"
+                + "\n".join(f"- {i}" for i in ingredients))
+        return self._parse(model=self.extraction_model, system=FIT_SYSTEM, schema=RecipeFit, effort="low",
+                           content=[{"type": "text", "text": text}], timeout=120)
+
     def plan_menu(self, *, pantry: str, preferences: str, recent_meals: str, slots: list[str],
-                  household_notes: str, note: str = "") -> MenuPlan:
+                  household_notes: str, note: str = "", cookbook: str = "") -> MenuPlan:
         text = (
             f"<pantry>\n{pantry}\n</pantry>\n\n<preferences>\n{preferences}\n</preferences>\n\n"
+            + (f"<household_cookbook>\nRecipes they've saved. When one fits a slot well, use it with its "
+               f"exact name; don't lean on them every time.\n{cookbook}\n</household_cookbook>\n\n"
+               if cookbook else "") +
             f"<household_notes>\n{household_notes or '(none)'}\n</household_notes>\n\n"
             f"<recent_meals>\n{recent_meals or '(none)'}\n</recent_meals>\n\n"
             "Open slots to fill:\n" + "\n".join(f"- {s}" for s in slots)

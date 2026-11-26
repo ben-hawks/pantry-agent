@@ -121,6 +121,12 @@ class BeaconClient:
         await self._put(MEAL_PLAN_KEY, merge_meal_plan(await self.meal_plan(), [entry]))
         return entry["id"]
 
+    async def save_recipe(self, name: str, ingredients: list[str]) -> None:
+        """Put a recipe in Beacon's recipe box (Beacon keeps a name and ingredients)."""
+        await self._put(RECIPES_KEY, upsert_recipe(await self._get(RECIPES_KEY),
+                                                   {"id": recipe_id_for(name), "name": name,
+                                                    "ingredients": ingredients}))
+
     async def update_meal(self, entry_id: str, *, notes: str, name: str, ingredients: list[str]) -> bool:
         """Refresh a meal we placed earlier (e.g. once its recipe is written). Returns False
         if it's no longer on the plan (someone removed or replaced it in Beacon)."""

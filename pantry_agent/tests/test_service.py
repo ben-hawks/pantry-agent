@@ -32,7 +32,8 @@ class FakeClaude:
                               shelf_life_days=row(n)[3], opened_shelf_life_days=None, servings_per_unit=None)
             for n in raw_names])
 
-    def plan_menu(self, *, pantry, preferences, recent_meals, slots, household_notes, note=""):
+    def plan_menu(self, *, pantry, preferences, recent_meals, slots, household_notes, note="", cookbook=""):
+        self.cookbook = cookbook
         from pantry_agent.models import MenuIdea, MenuPlan
         self.meal_prompt = pantry
         self.meal_note, self.meal_slots = note, slots

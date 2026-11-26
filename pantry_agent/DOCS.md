@@ -68,6 +68,22 @@ Every meal idea comes with a full recipe: ingredients with amounts for the state
 
 Ideas saved before 0.5.0 have no steps. Their recipe page has a **Write the recipe** button; accepting one also writes it first, and refreshes Beacon's notes if the meal is already planned.
 
+## Cookbook: your own recipes
+
+**📖 Cookbook** (on the Meals tab) holds the household's own recipes. To save one:
+- **+ Add recipe:** ingredients and steps one per line; pasted bullets and numbers are fine.
+- **📖 Save to cookbook** on any meal idea's recipe page.
+- **Ask your Claude:** "save this recipe" (`save_recipe`).
+
+Saved recipes also go into Beacon's recipe box.
+
+**Plan it** puts a recipe on a day:
+- It goes on the Beacon plan right away.
+- Claude compares the ingredients with the pantry, so what's missing goes on the Shop list, and the amounts it uses (e.g. 1 of your 3 lb of beef) come off when you confirm it was made.
+- A day that already has that meal is left alone.
+
+When Claude suggests meals it sees your cookbook, and when it picks one of your recipes it uses your version rather than writing a new one. Your Claude has `find_recipes`, `get_cookbook_recipe`, `plan_recipe` and `save_meal_to_cookbook` too.
+
 ## After a meal: did you make it?
 
 Each meal idea lists the pantry items it **uses up entirely** (the pack of ground beef, the 8 oz of mushrooms), and **how much it uses** of things you have a counted amount of: 2 of your "4 lb" of chicken, 3 of 12 eggs. Claude sees those amounts, in each item's unit, when it plans. The meal cards and recipe page show them too: each pantry item with "· all" or "· 1.5 lb". Staples it only dips into (rice, spices, a splash of milk) are left alone. The morning after a planned meal (`meal_followup_at`, default 09:07) you get a notification:

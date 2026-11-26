@@ -660,6 +660,77 @@ b.onclick=async()=>{
 """
 
 
+def _plan_form(action: str, meal_type: str | None) -> str:
+    today = date.today()
+    types = "".join(f'<option{" selected" if t == (meal_type or "Dinner") else ""}>{t}</option>'
+                    for t in ("Breakfast", "Lunch", "Dinner", "Snack"))
+    return (f'<form method="post" action="{action}" class="row plan">'
+            f'<input type="date" name="date" required min="{today.isoformat()}" value="{(today + timedelta(days=1)).isoformat()}" aria-label="Day">'
+            f'<select name="meal_type" aria-label="Meal">{types}</select>'
+            f'<button class="small primary">\U0001F4C5 Plan it</button></form>')
+
+
+def _cookbook_page(svc: PantryService, search: str = "", note: str = "") -> str:
+    recipes = svc.db.cookbook(search)
+    cards = "".join(
+        f'<div class="card meal"><h3><a href="cookbook/{r["id"]}">{e(r["name"])}</a></h3>'
+        f'<div class="row">' + (f'<span class="badge">⏱ {r["prep_minutes"]} min</span>' if r["prep_minutes"] else "")
+        + (f'<span class="badge">\U0001F465 {r["servings"]}</span>' if r["servings"] else "")
+        + (f'<span class="badge">{e(r["meal_type"])}</span>' if r["meal_type"] else "") + '</div>'
+        + (f'<p>{e(r["description"])}</p>' if r["description"] else "")
+        + f'<p class="muted small-note">{e(", ".join(r["ingredients"][:8]))}{"…" if len(r["ingredients"]) > 8 else ""}</p>'
+        + _plan_form(f"cookbook/{r['id']}/plan", r["meal_type"]) + '</div>'
+        for r in recipes)
+    empty = ('<div class="card"><p class="muted">No recipes yet. Add one here, tell your Claude "save this recipe", '
+             'or tap "Save to cookbook" on a meal you liked.</p></div>') if not search else '<p class="muted">Nothing matches.</p>'
+    return f"""<p style="margin-top:12px"><a href="./">&larr; Meals</a></p>
+      <div class="spread"><h2>\U0001F4D6 Cookbook</h2><a class="btn primary" href="cookbook/new">+ Add recipe</a></div>
+      {f'<div class="card" style="border-color:var(--accent)">{e(note)}</div>' if note else ""}
+      <form class="toolbar" method="get" action="cookbook"><input type="search" name="q" value="{e(search)}"
+        placeholder="Search recipes or ingredients…" aria-label="Search"></form>
+      {f'<div class="meals">{cards}</div>' if cards else empty}"""
+
+
+def _recipe_form(r: dict | None = None, error: str = "") -> str:
+    r = r or {}
+    types = "".join(f'<option{" selected" if t == r.get("meal_type") else ""}>{t}</option>'
+                    for t in ("Breakfast", "Lunch", "Dinner", "Snack"))
+    action = f'{r["id"]}' if r.get("id") else "../cookbook"
+    return f"""<p style="margin-top:12px"><a href="../cookbook">&larr; Cookbook</a></p>
+      <h2 style="margin-top:6px">{"Edit recipe" if r.get("id") else "Add a recipe"}</h2>
+      {f'<div class="card" style="border-color:var(--bad)">{e(error)}</div>' if error else ""}
+      <form method="post" action="{action}" class="card form">
+        <label>Name <input name="name" required value="{e(r.get("name", ""))}" placeholder="e.g. Grandma's lasagna"></label>
+        <label>About it <span class="muted">optional</span><input name="description" value="{e(r.get("description", ""))}"></label>
+        <label>Ingredients <span class="muted">one per line, with amounts</span>
+          <textarea name="ingredients" rows="8" required placeholder="1 lb ground beef&#10;1 jar marinara">{e(chr(10).join(r.get("ingredients", [])))}</textarea></label>
+        <label>Steps <span class="muted">one per line</span>
+          <textarea name="steps" rows="8" placeholder="Brown the beef, 8 min.&#10;Layer and bake at 375F for 45 min.">{e(chr(10).join(r.get("steps", [])))}</textarea></label>
+        <div class="two"><label>Serves <input name="servings" type="number" min="1" value="{r.get("servings") or ""}"></label>
+          <label>Minutes <input name="prep_minutes" type="number" min="1" value="{r.get("prep_minutes") or ""}"></label></div>
+        <label>Usually for <select name="meal_type"><option value="">Any meal</option>{types}</select></label>
+        <div><button class="primary">Save recipe</button></div></form>"""
+
+
+def _cookbook_recipe_page(r: dict, note: str = "") -> str:
+    ingredients = "".join(f'<label><input type="checkbox"><span>{e(x)}</span></label>' for x in r["ingredients"])
+    steps = ('<ol class="steps">' + "".join(f"<li>{e(s)}</li>" for s in r["steps"]) + "</ol>") if r["steps"] else \
+        '<p class="muted">No steps saved; Claude writes them when it\'s planned.</p>'
+    meta = " · ".join(x for x in (f"⏱ {r['prep_minutes']} min" if r["prep_minutes"] else "",
+                                  f"Serves {r['servings']}" if r["servings"] else "", r["meal_type"] or "",
+                                  f"from {r['source']}" if r["source"] else "") if x)
+    return f"""<p class="noprint" style="margin-top:12px"><a href="../cookbook">&larr; Cookbook</a></p>
+      {f'<div class="card" style="border-color:var(--bad)">{e(note)}</div>' if note else ""}
+      <div class="hero"><h1>{e(r["name"])}</h1>{f'<p>{e(r["description"])}</p>' if r["description"] else ""}
+        <p class="muted">{e(meta)}</p>
+        <div class="noprint">{_plan_form(f"{r['id']}/plan", r["meal_type"])}</div></div>
+      <div class="recipe"><section><h2>Ingredients</h2><div class="ingredients">{ingredients}</div></section>
+        <section><h2>Method</h2>{steps}</section></div>
+      <div class="row noprint" style="margin-top:16px"><a class="btn ghost" href="{r['id']}/edit">Edit</a>
+        <form method="post" action="{r['id']}/delete" onsubmit="return confirm('Delete this recipe from the cookbook?')">
+        <button class="ghost">Delete</button></form></div>"""
+
+
 def _recipe_page(svc: PantryService, sid: int) -> str | None:
     found = svc.db.get_suggestion(sid)
     if not found:
@@ -692,7 +763,9 @@ def _recipe_page(svc: PantryService, sid: int) -> str | None:
       <div class="row muted">{" · ".join(e(b) for b in badges)} · {e(on_plan)}</div>
       <p style="margin-top:10px">{e(idea.description)}</p>
       <div class="row noprint" style="margin-top:10px"><button id="cook" class="primary">\U0001F373 Cook mode</button>
-        <button type="button" onclick="print()" class="ghost">Print</button><span id="cooknote" class="muted"></span></div></div>
+        <button type="button" onclick="print()" class="ghost">Print</button>
+        <form method="post" action="{sid}/save"><button class="ghost">\U0001F4D6 Save to cookbook</button></form>
+        <span id="cooknote" class="muted"></span></div></div>
       <div class="recipe" style="margin-top:14px">
         <div class="card ingredients"><h2 style="margin-top:0">Ingredients</h2>{ingredients or '<p class="muted">None listed.</p>'}</div>
         <div class="card"><h2 style="margin-top:0">Steps</h2>{method}</div></div>
@@ -722,7 +795,7 @@ def create_app(svc: PantryService) -> FastAPI:
         units = {i.name.lower(): i.unit for i in items if i.unit}
         cards = "".join(_meal_card(svc, r, status_by_name, today, units) for r in
                         sorted(svc.db.suggestions("pending"), key=lambda r: (r["date"], MEAL_ORDER.get(r["meal_type"], 9))))
-        body = f"""<div class="spread"><h2>Meal plan</h2>
+        body = f"""<div class="spread"><h2>Meal plan <a class="btn small ghost" href="cookbook" style="vertical-align:middle">\U0001F4D6 Cookbook</a></h2>
             <div class="row">{_job_button(svc, "plan_week", "\U0001F5D3️ Plan next week", "Planning next week…", "", "")}
             {_job_button(svc, "suggest", "✨ Suggest meals", "Thinking up meals…", "primary", "")}</div></div>
           {await _week(svc, today)}
@@ -908,6 +981,81 @@ def create_app(svc: PantryService) -> FastAPI:
         return HTMLResponse(page) if page else HTMLResponse(ui.bare_page("Not found", "<p>No such meal.</p>"), 404)
 
     # ---- actions ----
+
+    @app.post("/recipes/{sid}/save")
+    async def save_to_cookbook(request: Request, sid: int):
+        if not svc.db.get_suggestion(sid):
+            return to(request, "")
+        rid = await svc.save_suggestion_to_cookbook(sid, source="saved from a meal idea")
+        return to(request, f"cookbook/{rid}")
+
+    @app.get("/cookbook", response_class=HTMLResponse)
+    async def cookbook(q: str = "") -> str:
+        return ui.layout("Pantry · Cookbook", "", _cookbook_page(svc, q))
+
+    @app.get("/cookbook/new", response_class=HTMLResponse)
+    async def cookbook_new() -> str:
+        return ui.layout("Pantry · Add a recipe", "", _recipe_form(), base="../")
+
+    def _lines(text: str) -> list[str]:
+        import re as _re
+        return [_re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", ln).strip() for ln in text.splitlines() if ln.strip()]
+
+    async def _save_form(request: Request, rid: int | None):
+        f = await request.form()
+        num = lambda k: int(f.get(k)) if str(f.get(k) or "").strip().isdigit() else None  # noqa: E731
+        try:
+            new_id = await svc.save_recipe(
+                name=str(f.get("name", "")), description=str(f.get("description", "")),
+                ingredients=_lines(str(f.get("ingredients", ""))), steps=_lines(str(f.get("steps", ""))),
+                servings=num("servings"), prep_minutes=num("prep_minutes"),
+                meal_type=str(f.get("meal_type") or "") or None, source="panel")
+        except ValueError as err:
+            draft = {"id": rid, "name": f.get("name", ""), "description": f.get("description", ""),
+                     "ingredients": _lines(str(f.get("ingredients", ""))), "steps": _lines(str(f.get("steps", "")))}
+            return HTMLResponse(ui.layout("Pantry · Recipe", "", _recipe_form(draft, f"Not saved: {err}"), base="../"),
+                                status_code=400)
+        if rid is not None and new_id != rid:  # renamed: the old entry goes
+            svc.db.delete_cookbook_recipe(rid)
+        return to(request, f"cookbook/{new_id}")
+
+    @app.post("/cookbook")
+    async def cookbook_add(request: Request):
+        return await _save_form(request, None)
+
+    @app.get("/cookbook/{rid}", response_class=HTMLResponse)
+    async def cookbook_recipe(rid: int, err: str = ""):
+        r = svc.db.cookbook_recipe(rid)
+        if r is None:
+            return HTMLResponse(ui.bare_page("Not found", "<p>No such recipe.</p>"), 404)
+        return HTMLResponse(ui.layout(f"Pantry · {r['name']}", "", _cookbook_recipe_page(r, err[:300]), base="../"))
+
+    @app.get("/cookbook/{rid}/edit", response_class=HTMLResponse)
+    async def cookbook_edit(rid: int):
+        r = svc.db.cookbook_recipe(rid)
+        if r is None:
+            return HTMLResponse(ui.bare_page("Not found", "<p>No such recipe.</p>"), 404)
+        page = _recipe_form(r).replace('action="' + str(rid) + '"', 'action="../' + str(rid) + '"')
+        return HTMLResponse(ui.layout("Pantry · Edit recipe", "", page.replace('href="../cookbook"', 'href="../../cookbook"'),
+                                      base="../../"))
+
+    @app.post("/cookbook/{rid}")
+    async def cookbook_save(request: Request, rid: int):
+        return await _save_form(request, rid)
+
+    @app.post("/cookbook/{rid}/delete")
+    async def cookbook_delete(request: Request, rid: int):
+        svc.db.delete_cookbook_recipe(rid)
+        return to(request, "cookbook")
+
+    @app.post("/cookbook/{rid}/plan")
+    async def cookbook_plan(request: Request, rid: int, date_: str = Form(..., alias="date"),
+                            meal_type: str = Form("Dinner")):
+        try:
+            await svc.plan_recipe(rid, date_, meal_type)
+        except ValueError as err:
+            return to(request, f"cookbook/{rid}?err={quote('Not planned: ' + str(err))}")
+        return to(request, "")
 
     @app.post("/recipes/{sid}/write")
     async def write_recipe(request: Request, sid: int):

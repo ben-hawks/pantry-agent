@@ -242,7 +242,7 @@ class PantryService:
             self.claude.plan_menu, pantry=pantry_summary(items),
             preferences=preferences.preference_summary(self.db, items),
             recent_meals=preferences.recent_meals(self.db), slots=open_slots,
-            household_notes=self.s.household_notes, note=note)
+            household_notes=self.s.household_notes, note=note, cookbook=self.cookbook_summary())
         wanted, chosen = {tuple(s.split(" ", 1)) for s in open_slots}, []
         for m in menu.ideas:  # one idea per requested slot
             if (m.date, m.meal_type) in wanted:
@@ -275,6 +275,10 @@ class PantryService:
         gate = asyncio.Semaphore(parallel)
 
         async def one(m) -> MealIdea:
+            saved = self.db.cookbook_recipe(name=m.name)
+            if saved and saved["steps"]:  # one of their own recipes: use it as they wrote it
+                return MealIdea(**{**m.model_dump(), "ingredients": saved["ingredients"]},
+                                servings=saved["servings"] or 0, steps=saved["steps"])
             async with gate:
                 try:
                     r = await asyncio.to_thread(
@@ -762,6 +766,77 @@ class PantryService:
             self.db.set_unit(pid, unit)
         await self.publish_sensors()
         return pid
+
+    # ---- cookbook ------------------------------------------------------------------
+
+    MEAL_TYPES = ("Breakfast", "Lunch", "Dinner", "Snack")
+
+    async def save_recipe(self, *, name: str, ingredients: list[str], steps: list[str], description: str = "",
+                          servings: int | None = None, prep_minutes: int | None = None,
+                          meal_type: str | None = None, source: str = "") -> int:
+        name = " ".join((name or "").split())
+        ingredients = [" ".join(i.split()) for i in ingredients if i and i.strip()]
+        steps = [" ".join(s.split()) for s in steps if s and s.strip()]
+        if not name:
+            raise ValueError("a recipe needs a name")
+        if not ingredients:
+            raise ValueError("a recipe needs at least one ingredient")
+        if meal_type and meal_type not in self.MEAL_TYPES:
+            raise ValueError(f"meal_type must be one of: {', '.join(self.MEAL_TYPES)}")
+        rid = self.db.save_cookbook_recipe(name=name[:120], description=(description or "").strip(),
+                                           ingredients=ingredients, steps=steps, servings=servings or None,
+                                           prep_minutes=prep_minutes or None, meal_type=meal_type or None,
+                                           source=source[:80])
+        try:  # Beacon's recipe box too, so it shows there with its ingredients
+            await self.beacon.save_recipe(name, ingredients)
+        except Exception as err:
+            log.warning("saved %s to the cookbook but not to Beacon: %s", name, err)
+        return rid
+
+    def cookbook_summary(self) -> str:
+        return "\n".join(f"- {r['name']}" + (f" ({r['meal_type']})" if r["meal_type"] else "")
+                         + f": {', '.join(r['ingredients'][:8])}" for r in self.db.cookbook()[:60])
+
+    async def save_suggestion_to_cookbook(self, sid: int, source: str = "") -> int:
+        idea = await self.ensure_recipe(sid)
+        return await self.save_recipe(name=idea.name, ingredients=idea.ingredients, steps=idea.steps,
+                                      description=idea.description, servings=idea.servings,
+                                      prep_minutes=idea.prep_minutes, meal_type=idea.meal_type,
+                                      source=source or "saved from a meal idea")
+
+    async def plan_recipe(self, rid: int, day: str, meal_type: str, by: str = "") -> tuple[int, str]:
+        """Put a cookbook recipe on the Beacon plan for that day: works out what's missing (onto the
+        Shop list) and how much of the pantry it uses (for when it's made)."""
+        r = self.db.cookbook_recipe(rid)
+        if r is None:
+            raise ValueError("no such recipe in the cookbook")
+        try:
+            day = date.fromisoformat(day).isoformat()
+        except ValueError:
+            raise ValueError("date must be YYYY-MM-DD") from None
+        if meal_type not in self.MEAL_TYPES:
+            raise ValueError(f"meal_type must be one of: {', '.join(self.MEAL_TYPES)}")
+        taken = [p for p in await self.beacon.meal_plan() if p.get("date") == day and p.get("meal_type") == meal_type]
+        if taken:
+            raise ValueError(f"{meal_type} on {_day(day)} already has {taken[0].get('name')}; move or remove it first")
+        fit = None
+        try:
+            fit = await asyncio.to_thread(self.claude.fit_recipe, pantry=pantry_summary(self.pantry()),
+                                          name=r["name"], ingredients=r["ingredients"])
+        except Exception as err:  # still plan it; it just won't know what's missing
+            log.warning("couldn't compare %s with the pantry: %s", r["name"], err)
+        idea = MealIdea(name=r["name"], meal_type=meal_type, date=day,
+                        description=r["description"] or "From the household cookbook.",
+                        ingredients=r["ingredients"], uses_pantry_items=fit.uses_pantry_items if fit else [],
+                        missing_items=fit.missing_items if fit else [], uses_up=fit.uses_up if fit else [],
+                        uses_some=fit.uses_some if fit else [], prep_minutes=r["prep_minutes"] or 30,
+                        servings=r["servings"] or 0, steps=r["steps"])
+        sid = self.db.add_suggestion(idea)
+        if by:
+            self.db.vote(sid, by, True, "planned from the cookbook")
+        await self.decide(sid, True)
+        need = f"; added to the Shop list: {', '.join(idea.missing_items)}" if idea.missing_items else ""
+        return sid, f"{r['name']} is on the plan for {meal_type.lower()} {_day(day)}{need}"
 
     # ---- weekly deals --------------------------------------------------------------
 

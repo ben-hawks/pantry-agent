@@ -42,7 +42,8 @@ whether they made it (and how it was), then call report_meal; if they did, the p
 up come off the pantry list. Unanswered meals are assumed made after a while.
 
 Meals and recipes: get_meal_plan lists what's planned with ingredients; get_recipe gives the full
-steps for a meal Pantry Agent suggested. plan_next_week drafts next week's meals and extra groceries.
+steps for a meal Pantry Agent suggested. The household cookbook holds their own recipes: save_recipe when
+your person shares one, find_recipes / get_cookbook_recipe to look them up, plan_recipe to put one on a day. plan_next_week drafts next week's meals and extra groceries.
 
 Pantry details: get_pantry shows where each item is kept and how long it has left. If your person says
 something is kept elsewhere or lasts a different time (e.g. "we freeze the chicken"), fix it with
@@ -100,6 +101,62 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
                 return HTMLResponse(f"<h1>Pantry Agent sign-in failed</h1><p>{type(e).__name__}: "
                                     f"{getattr(e, 'error_description', None) or e}</p>", status_code=400)
             return RedirectResponse(url, status_code=302)
+
+    def who() -> str:
+        t = get_access_token()
+        return t.subject if t and t.subject else ""
+
+    @mcp.tool(description="Save a recipe to the household cookbook (or replace the one with that name). Use it "
+                          "when your person shares a recipe or asks you to keep one: ingredients as lines with "
+                          "amounts, steps in order. meal_type (Breakfast, Lunch, Dinner, Snack) is optional. Saved "
+                          "recipes also go into Beacon's recipe box, and meal ideas can reuse them.")
+    async def save_recipe(name: str, ingredients: list[str], steps: list[str], description: str = "",
+                          servings: int | None = None, prep_minutes: int | None = None,
+                          meal_type: str | None = None) -> str:
+        try:
+            await svc.save_recipe(name=name, ingredients=ingredients, steps=steps, description=description,
+                                  servings=servings, prep_minutes=prep_minutes, meal_type=meal_type,
+                                  source=f"{who() or 'Claude'} via Claude")
+        except ValueError as err:
+            return f"not saved: {err}"
+        return f"saved {name.strip()} to the cookbook"
+
+    @mcp.tool(description="Save a meal idea or planned meal (by suggestion_id) to the cookbook, e.g. after "
+                          "your person loved it.")
+    async def save_meal_to_cookbook(suggestion_id: int) -> str:
+        if not svc.db.get_suggestion(suggestion_id):
+            return "unknown meal"
+        rid = await svc.save_suggestion_to_cookbook(suggestion_id, source=f"{who() or 'Claude'}: saved a meal")
+        return f"saved {svc.db.cookbook_recipe(rid)['name']} to the cookbook"
+
+    @mcp.tool(description="Search the household cookbook by name or ingredient (empty: everything). Returns "
+                          "names with a short summary; get_cookbook_recipe has the full recipe.")
+    def find_recipes(search: str = "") -> list[dict[str, Any]]:
+        return [{"name": r["name"], "meal_type": r["meal_type"], "prep_minutes": r["prep_minutes"],
+                 "servings": r["servings"], "description": r["description"], "ingredients": r["ingredients"]}
+                for r in svc.db.cookbook(search)[:40]]
+
+    @mcp.tool(description="One cookbook recipe in full: ingredients with amounts and steps.")
+    def get_cookbook_recipe(name: str) -> dict[str, Any]:
+        r = svc.db.cookbook_recipe(name=name) or next(iter(svc.db.cookbook(name)), None)
+        if r is None:
+            return {"error": f"no recipe called {name!r}; try find_recipes"}
+        return {k: r[k] for k in ("name", "description", "meal_type", "servings", "prep_minutes", "ingredients",
+                                  "steps", "source")}
+
+    @mcp.tool(description="Plan a cookbook recipe on a day (date YYYY-MM-DD, meal_type Breakfast, Lunch, Dinner "
+                          "or Snack). It goes straight on the Beacon meal plan, what's missing goes on the Shop "
+                          "list, and the pantry amounts it uses come off when it's confirmed made. Only when "
+                          "your person asks for it.")
+    async def plan_recipe(name: str, date: str, meal_type: str = "Dinner") -> str:
+        r = svc.db.cookbook_recipe(name=name) or next(iter(svc.db.cookbook(name)), None)
+        if r is None:
+            return f"no recipe called {name!r}; try find_recipes"
+        try:
+            _, msg = await svc.plan_recipe(r["id"], date, meal_type, by=who())
+        except ValueError as err:
+            return f"not planned: {err}"
+        return msg
 
     @mcp.tool(description="Meal ideas waiting for answers, with who has voted and who hasn't.")
     def list_meal_ideas() -> list[dict]:

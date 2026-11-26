@@ -117,6 +117,15 @@ class MealPlan(BaseModel):
     ideas: list[MealIdea]
 
 
+class RecipeFit(BaseModel):
+    """How a saved recipe fits what's in the pantry right now."""
+    uses_pantry_items: list[str] = Field(description="Pantry items the recipe uses, names copied exactly from the pantry list.")
+    missing_items: list[str] = Field(description="Ingredients not in the pantry that need buying (plain grocery-list "
+                                                 "names). Leave out basics nearly every kitchen has: salt, pepper, oil, water.")
+    uses_up: list[str] = Field(description="Pantry items it finishes completely, names copied exactly.")
+    uses_some: list[PantryUse] = Field(description=USES_SOME_DESC)
+
+
 class DealPick(BaseModel):
     deal_id: int = Field(description="The [number] of the deal, copied exactly.")
     item: str = Field(description="Plain grocery-list name, e.g. 'navel oranges' or 'ground beef'.")

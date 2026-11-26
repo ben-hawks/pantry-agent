@@ -140,6 +140,10 @@ body.dragging-meal,body.dragging-meal *{cursor:grabbing!important}
 .item.shop.added .name,.item.shop.skipped .name{text-decoration:line-through;opacity:.6}
 .item.shop.not_found .name{opacity:.75}
 .chip .amt{font-weight:600;opacity:.8}
+.form textarea{font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);
+  color:var(--fg);width:100%;min-width:0;resize:vertical}
+form.plan{gap:6px;margin-top:6px}form.plan input,form.plan select{font:inherit;padding:6px 8px;border-radius:10px;
+  border:1px solid var(--line);background:var(--card);color:var(--fg);min-width:0}
 .qtyedit{gap:6px;flex-wrap:nowrap}.qtyedit input{width:72px;font:inherit;padding:6px 8px;border-radius:10px;
   border:1px solid var(--line);background:var(--card);color:var(--fg);text-align:center}
 .cta textarea{width:100%;margin-top:10px;font:13px/1.4 ui-monospace,monospace;padding:10px;border-radius:10px;

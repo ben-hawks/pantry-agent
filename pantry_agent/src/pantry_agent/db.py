@@ -126,6 +126,20 @@ CREATE TABLE IF NOT EXISTS deals (
     usual_price REAL,
     fetched_at TEXT NOT NULL
 );
+-- The household cookbook: recipes they've saved (from Claude, Duet, or typed in).
+CREATE TABLE IF NOT EXISTS cookbook (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    description TEXT NOT NULL DEFAULT '',
+    ingredients TEXT NOT NULL,       -- JSON list of lines
+    steps TEXT NOT NULL,             -- JSON list
+    servings INTEGER,
+    prep_minutes INTEGER,
+    meal_type TEXT,                  -- usual slot, e.g. Dinner (optional)
+    source TEXT,                     -- who/where: 'Ben via Claude', 'panel', a URL
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS store_prefs (
     name TEXT PRIMARY KEY,           -- lower-case item name
     store TEXT NOT NULL,
@@ -263,6 +277,44 @@ class Database:
             r["unit_price"] or ((r["total_price"] / r["quantity"]) if r["total_price"] and r["quantity"] else None)
             for r in rows) if p)
         return round(prices[len(prices) // 2], 2) if prices else None
+
+    # ---- cookbook ------------------------------------------------------------
+
+    def save_cookbook_recipe(self, *, name: str, description: str, ingredients: list[str], steps: list[str],
+                             servings: int | None, prep_minutes: int | None, meal_type: str | None,
+                             source: str) -> int:
+        """Add, or replace the recipe of the same name. Returns its id."""
+        with self._lock, self._conn:
+            row = self._conn.execute("SELECT id FROM cookbook WHERE name = ?", (name,)).fetchone()
+            vals = (name, description, json.dumps(ingredients), json.dumps(steps), servings, prep_minutes,
+                    meal_type, source, _now())
+            if row:
+                self._conn.execute("UPDATE cookbook SET name = ?, description = ?, ingredients = ?, steps = ?, "
+                                   "servings = ?, prep_minutes = ?, meal_type = ?, source = ?, updated_at = ? "
+                                   "WHERE id = ?", (*vals, row["id"]))
+                return row["id"]
+            return self._conn.execute(
+                "INSERT INTO cookbook (name, description, ingredients, steps, servings, prep_minutes, meal_type, "
+                "source, updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (*vals, _now())).lastrowid
+
+    def cookbook(self, search: str = "") -> list[dict]:
+        q = f"%{search.strip()}%"
+        rows = self.query("SELECT * FROM cookbook WHERE name LIKE ? OR ingredients LIKE ? ORDER BY name COLLATE NOCASE",
+                          (q, q))
+        return [self._recipe(r) for r in rows]
+
+    def cookbook_recipe(self, rid: int | None = None, name: str | None = None) -> dict | None:
+        rows = (self.query("SELECT * FROM cookbook WHERE id = ?", (rid,)) if rid is not None
+                else self.query("SELECT * FROM cookbook WHERE name = ?", ((name or "").strip(),)))
+        return self._recipe(rows[0]) if rows else None
+
+    def delete_cookbook_recipe(self, rid: int) -> bool:
+        with self._lock, self._conn:
+            return self._conn.execute("DELETE FROM cookbook WHERE id = ?", (rid,)).rowcount > 0
+
+    @staticmethod
+    def _recipe(r) -> dict:
+        return {**dict(r), "ingredients": json.loads(r["ingredients"]), "steps": json.loads(r["steps"])}
 
     def set_store_pref(self, name: str, store: str) -> None:
         self.execute("INSERT INTO store_prefs (name, store, at) VALUES (?, ?, ?) "
