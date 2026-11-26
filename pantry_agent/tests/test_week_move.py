@@ -81,3 +81,17 @@ async def test_move_a_beacon_only_meal_and_a_vanished_one(svc):  # noqa: F811
         assert r.status_code == 409 and "no longer on the Beacon plan" in r.json()["message"]
         r = await http.post("/meals/move", data={"date": "someday", "entry": "bm_family"})
         assert r.status_code == 409
+
+
+async def test_two_weeks_monday_to_sunday(svc):  # noqa: F811
+    monday = TODAY - timedelta(days=TODAY.weekday())
+    sid = svc.db.add_suggestion(idea("Next-week tacos", (monday + timedelta(days=10)).isoformat()))
+    async with panel(svc) as http:
+        page = (await http.get("/")).text
+    assert page.count('class="week"') == 2 and "This week" in page and "Next week" in page
+    assert f'data-date="{monday.isoformat()}"' in page
+    assert f'data-date="{(monday + timedelta(days=13)).isoformat()}"' in page
+    assert f'data-date="{(monday + timedelta(days=14)).isoformat()}"' not in page
+    assert f'data-sid="{sid}"' in page
+    if TODAY.weekday():
+        assert f'class="day past" data-date="{monday.isoformat()}"' in page

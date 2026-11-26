@@ -134,7 +134,9 @@ def _meal_card(svc: PantryService, row, status_by_name: dict[str, str], today: d
 
 
 async def _week(svc: PantryService, today: date) -> str:
-    days = [today + timedelta(days=n) for n in range(7)]
+    """This week and next, Monday to Sunday (next week is what Plan next week fills)."""
+    monday = today - timedelta(days=today.weekday())
+    days = [monday + timedelta(days=n) for n in range(14)]
     keys = {d.isoformat() for d in days}
     planned: list[dict] = []
     try:
@@ -147,6 +149,7 @@ async def _week(svc: PantryService, today: date) -> str:
 
     cols = []
     for d in days:
+        past = d < today
         k = d.isoformat()
         slots = sorted([(MEAL_ORDER.get(p.get("meal_type"), 9), p.get("meal_type", ""), p.get("name", ""),
                          ours.get(p.get("id")), False, p.get("id")) for p in planned if p.get("date") == k]
@@ -158,9 +161,12 @@ async def _week(svc: PantryService, today: date) -> str:
             + f' title="Drag to another day"><span class="t">{e(mt)}{" · idea" if is_idea else ""}</span>'
             + (f'<a href="recipes/{sid}" draggable="false">{e(name)}</a>' if sid else e(name)) + "</div>"
             for _, mt, name, sid, is_idea, eid in slots) or '<p class="muted">Nothing planned</p>'
-        label = ui.friendly_date(k, today) if (d - today).days < 2 else d.strftime("%a ") + str(d.day)
-        cols.append(f'<div class="day{" today" if d == today else ""}" data-date="{k}"><h4>{e(label)}</h4>{cells}</div>')
-    return f'<div class="week">{"".join(cols)}</div>'
+        label = ui.friendly_date(k, today) if 0 <= (d - today).days < 2 else d.strftime("%a ") + str(d.day)
+        cls = "day" + (" today" if d == today else "") + (" past" if past else "")
+        cols.append(f'<div class="{cls}" data-date="{k}"><h4>{e(label)}</h4>{cells}</div>')
+    return ('<div class="weeks">'
+            f'<h3 class="weeklabel">This week</h3><div class="week">{"".join(cols[:7])}</div>'
+            f'<h3 class="weeklabel">Next week</h3><div class="week">{"".join(cols[7:])}</div></div>')
 
 
 WEEK_JS = """
@@ -174,10 +180,11 @@ function begin(){if(!st)return;const r=st.s.getBoundingClientRect();
   document.body.append(drag.g);st.s.classList.add('dragging');document.body.classList.add('dragging-meal');
   if(navigator.vibrate)navigator.vibrate(15);place();raf=requestAnimationFrame(edge);}
 function place(){if(!drag)return;drag.g.style.left=(px-drag.dx)+'px';drag.g.style.top=(py-drag.dy)+'px';
-  const d=document.elementFromPoint(px,py)?.closest('.day');if(d!==over){over?.classList.remove('drop');over=d;
+  let d=document.elementFromPoint(px,py)?.closest('.day');if(d&&d.classList.contains('past'))d=null;if(d!==over){over?.classList.remove('drop');over=d;
   if(d&&d!==drag.s.closest('.day'))d.classList.add('drop');}}
-function edge(){if(!drag)return;const w=document.querySelector('.week'),r=w.getBoundingClientRect();
-  if(px<r.left+40)w.scrollLeft-=8;else if(px>r.right-40)w.scrollLeft+=8;place();raf=requestAnimationFrame(edge);}
+function edge(){if(!drag)return;const w=(over||drag.s).closest('.week'),r=w.getBoundingClientRect();
+  const t=w.querySelector('.day.today'),floor=t?t.offsetLeft-w.offsetLeft-28:0;  // don't scroll back into past days
+  if(px<r.left+24&&w.scrollLeft>floor)w.scrollLeft=Math.max(floor,w.scrollLeft-8);else if(px>r.right-24)w.scrollLeft+=8;place();raf=requestAnimationFrame(edge);}
 function end(drop){clearTimeout(timer);cancelAnimationFrame(raf);const d=drag;st=null;drag=null;
   document.body.classList.remove('dragging-meal');over?.classList.remove('drop');const target=over;over=null;
   if(!d)return;justDragged=true;setTimeout(()=>justDragged=false,50);d.g.remove();d.s.classList.remove('dragging');
@@ -188,10 +195,13 @@ async function move(s,date){const fd=new FormData();fd.append('date',date);
   try{const r=await fetch('meals/move',{method:'POST',body:fd}),j=await r.json();
     if(!j.ok){toast(j.message);s.removeAttribute('aria-busy');return;}
     const doc=new DOMParser().parseFromString(await(await fetch(location.href)).text(),'text/html');
-    const keep=document.querySelector('.week').scrollLeft;
-    for(const sel of ['.week','.meals','.summary']){const a=document.querySelector(sel),n=doc.querySelector(sel);if(a&&n)a.replaceWith(n);}
-    document.querySelector('.week').scrollLeft=keep;toast(j.message);
+    const keep=[...document.querySelectorAll('.week')].map(w=>w.scrollLeft);
+    for(const sel of ['.weeks','.meals','.summary']){const a=document.querySelector(sel),n=doc.querySelector(sel);if(a&&n)a.replaceWith(n);}
+    document.querySelectorAll('.week').forEach((w,i)=>w.scrollLeft=keep[i]||0);toast(j.message);
   }catch(e){toast("Couldn't move it; try again");s.removeAttribute('aria-busy');}}
+// Phones show a few days at a time: start this week's row at today, not Monday.
+const showToday=()=>{const t=document.querySelector('.day.today'),w=t&&t.closest('.week');
+  if(w&&w.scrollWidth>w.clientWidth)w.scrollLeft=t.offsetLeft-w.offsetLeft-28;};showToday();
 document.addEventListener('pointerdown',ev=>{const s=ev.target.closest('.week .slot');if(!s||ev.button>0||drag)return;
   st={s,x:ev.clientX,y:ev.clientY,touch:ev.pointerType!=='mouse'};px=ev.clientX;py=ev.clientY;
   if(st.touch)timer=setTimeout(begin,350);});
@@ -641,7 +651,7 @@ def create_app(svc: PantryService) -> FastAPI:
         status_by_name = {i.name.lower(): i.status for i in items}
         cards = "".join(_meal_card(svc, r, status_by_name, today) for r in
                         sorted(svc.db.suggestions("pending"), key=lambda r: (r["date"], MEAL_ORDER.get(r["meal_type"], 9))))
-        body = f"""<div class="spread"><h2>This week</h2>
+        body = f"""<div class="spread"><h2>Meal plan</h2>
             <div class="row">{_job_button(svc, "plan_week", "\U0001F5D3️ Plan next week", "Planning next week…", "", "")}
             {_job_button(svc, "suggest", "✨ Suggest meals", "Thinking up meals…", "primary", "")}</div></div>
           {await _week(svc, today)}

@@ -105,6 +105,9 @@ button.chip{border:0;min-height:0;font-weight:500;padding:4px 12px}
 .week{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(128px,1fr);gap:8px;overflow-x:auto;padding-bottom:4px}
 .day{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px;min-height:120px}
 .day.today{border-color:var(--accent)}
+.day.past{opacity:.55}.day.past .slot{cursor:default}
+.weeklabel{margin:14px 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);font-family:inherit}
+.weeks .weeklabel:first-child{margin-top:4px}
 .day h4{margin:0 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.6px;color:var(--muted)}
 .slot{font-size:13px;padding:6px 8px;border-radius:10px;background:var(--card2);margin-top:6px}
 .slot .t{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
