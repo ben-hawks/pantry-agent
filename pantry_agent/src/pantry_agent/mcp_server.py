@@ -163,7 +163,7 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
                 "gone_on": i.gone_on.isoformat(), "spoils_on": i.spoils_on.isoformat(),
                 "runs_out_on": i.runs_out_on.isoformat() if i.runs_out_on else None,
                 "storage": i.storage, "shelf_life_days": p["shelf_life_days"] if p else None,
-                "category": i.category, "on_hand": i.quantity, "last_bought": i.last_purchased.isoformat(),
+                "category": i.category, "on_hand": i.quantity, "unit": i.unit or "items", "last_bought": i.last_purchased.isoformat(),
                 "usual_store": i.usual_store}
 
     @mcp.tool(description="What's estimated to be in the house: where each item is kept, how many are on hand, "
@@ -177,13 +177,14 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
 
     @mcp.tool(description="Change a pantry item's details: storage (fridge, freezer, pantry, spice_rack or counter), "
                           "shelf_life_days (how long it lasts unopened where it's kept), category, new_name "
-                          "(renaming onto an existing item merges the two), or is_food=false to drop it from "
+                          "(renaming onto an existing item merges the two), unit (what its quantity counts, e.g. 'lb' or "
+                          "'breasts'; '' clears it), or is_food=false to drop it from "
                           "the pantry list and meal planning. Leave out what shouldn't change. These are the "
                           "item's settings, so they also apply to future purchases of it; e.g. moving chicken "
                           "to the freezer means 'we freeze our chicken'. Confirm with your person first.")
     async def edit_pantry_item(product_name: str, storage: str | None = None, shelf_life_days: int | None = None,
                                category: str | None = None, new_name: str | None = None,
-                               is_food: bool | None = None) -> dict[str, Any]:
+                               is_food: bool | None = None, unit: str | None = None) -> dict[str, Any]:
         from .web import CATEGORIES
         if category is not None and category not in CATEGORIES:
             return {"error": f"category must be one of: {', '.join(CATEGORIES)}"}
@@ -192,7 +193,8 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
             return {"error": f"matched {len(rows)} items", "matches": [r["name"] for r in rows[:10]]}
         try:
             pid = await svc.edit_item(rows[0]["id"], name=new_name, storage=storage,
-                                      shelf_life_days=shelf_life_days, category=category, is_food=is_food)
+                                      shelf_life_days=shelf_life_days, category=category, is_food=is_food,
+                                      unit=unit)
         except ValueError as err:
             return {"error": str(err)}
         item = next((i for i in svc.pantry() if i.product_id == pid), None)
@@ -252,18 +254,20 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         return f"created {len(ids)} idea(s)" if ids else "no open meal slots to fill"
 
     @mcp.tool(description="Add something to the pantry that didn't come on a receipt (farm stand, garden, gift). "
-                          "storage (fridge, freezer, pantry, spice_rack, counter) and shelf_life_days are optional; they're "
+                          "storage (fridge, freezer, pantry, spice_rack, counter), shelf_life_days and unit (e.g. 'lb' for 4 lb "
+                          "of chicken vs 4 breasts) are optional; they're "
                           "filled in automatically when left out.")
     async def add_pantry_item(name: str, quantity: float = 1, storage: str | None = None,
-                              shelf_life_days: int | None = None, source: str = "other") -> str:
+                              shelf_life_days: int | None = None, source: str = "other",
+                              unit: str | None = None) -> str:
         if storage and storage not in STORAGES:
             return f"storage must be one of: {', '.join(STORAGES)}"
         try:
             _, canonical = await svc.add_item(name, quantity, storage=storage, shelf_life_days=shelf_life_days,
-                                              store=source[:40] or "other")
+                                              store=source[:40] or "other", unit=unit)
         except ValueError as err:
             return f"not added: {err}"
-        return f"added {quantity:g} × {canonical}"
+        return f"added {quantity:g}{' ' + unit.strip() if unit and unit.strip() else ''} × {canonical}"
 
     @mcp.tool(description="This week's shopping lists: ALDI (pickup on ALDI's site) first, Walmart for "
                           "the rest, and Costco (in store), with search terms from past receipts and a ready-made `prompt` for Claude "
@@ -312,7 +316,7 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         return f"cleared {svc.done_shopping()} item(s)"
 
     @mcp.tool(description="Correct the pantry estimate. kind is used_up, tossed, still_have, or set_quantity "
-                          "(with `quantity`: how many are left, e.g. 1 of the 2 gallons of milk).")
+                          "(with `quantity`: how many are left, in the item's unit, e.g. 1 of the 2 gallons of milk).")
     async def update_pantry_item(product_name: str, kind: str, quantity: float | None = None) -> str:
         if kind not in ("used_up", "tossed", "still_have", "set_quantity"):
             return "kind must be used_up, tossed, still_have, or set_quantity"

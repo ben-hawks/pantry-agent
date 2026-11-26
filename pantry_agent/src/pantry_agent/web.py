@@ -56,6 +56,22 @@ def _qty(x: float) -> str:
     return f"{x:g}"
 
 
+def _amount(x: float, unit: str | None = "") -> str:
+    """'4' or '4 lb' / '4 breasts' when the item has a unit."""
+    return f"{x:g} {unit}".strip() if unit else f"{x:g}"
+
+
+UNIT_SUGGESTIONS = ["lb", "oz", "gal", "qt", "ct", "dozen", "pack", "bag", "box", "can", "jar", "bottle", "loaf",
+                    "breasts", "thighs", "fillets"]
+
+
+def _unit_field(value: str = "") -> str:
+    opts = "".join(f'<option value="{u}">' for u in UNIT_SUGGESTIONS)
+    return (f'<label>Unit <span class="muted">optional, e.g. lb or breasts</span>'
+            f'<input name="unit" list="units" maxlength="20" autocomplete="off" value="{e(value or "")}"'
+            f' placeholder="items"></label><datalist id="units">{opts}</datalist>')
+
+
 # ---- shared pieces ------------------------------------------------------------
 
 def _summary(svc: PantryService, items: list[PantryItem], today: date, base: str = "") -> str:
@@ -238,7 +254,7 @@ def _move_menu(r) -> str:
 
 def _shop_item(r) -> str:
     term = r["search_term"] or r["name"]
-    meta = [f"{_qty(r['quantity'])} × {e(term)}"] + [e(x) for x in (r["why"], r["note"]) if x]
+    meta = [f"{e(_amount(r['quantity'], r['unit']))} × {e(term)}"] + [e(x) for x in (r["why"], r["note"]) if x]
     act = f'shop/{r["id"]}?next=shop'
     if r["status"] == "needed":
         miss = {"aldi": "Not at ALDI", "costco": "Not there"}.get(r["store"], "Not found")
@@ -452,11 +468,11 @@ def _pantry_item(i: PantryItem, today: date) -> str:
     if i.purchase_count > 1:
         meta.append(f"{i.purchase_count}× bought")
     stepper = ""
-    if i.bought_quantity > 1 or i.quantity > 1:
+    if i.bought_quantity > 1 or i.quantity > 1 or i.unit:
         stepper = (f'<form method="post" action="products/{i.product_id}/quantity?next=pantry" class="row" '
                    f'title="How many are left">'
                    f'<button name="quantity" value="{_qty(max(0, i.quantity - 1))}" class="small" aria-label="One fewer">−</button>'
-                   f'<b>{_qty(i.quantity)}</b>'
+                   f'<b>{e(_amount(i.quantity, i.unit))}</b>'
                    f'<button name="quantity" value="{_qty(i.quantity + 1)}" class="small" aria-label="One more">+</button></form>')
     return f"""<div class="card item" data-status="{i.status}" data-name="{e(i.name.lower())}">
       <div><div class="name">{e(i.name)}</div><div class="meta">{" · ".join(meta)}</div></div>
@@ -522,6 +538,7 @@ def _new_item_page(svc: PantryService, error: str = "") -> str:
         <label>What is it? <input name="name" required placeholder="e.g. farm eggs, dozen" autocomplete="off"></label>
         <div class="two">
           <label>How many <input name="quantity" type="number" min="0.01" step="any" value="1"></label>
+          {_unit_field()}
           <label>Got it on <input name="purchased_at" type="date" value="{today.isoformat()}" max="{today.isoformat()}"></label>
         </div>
         <div class="two">
@@ -542,12 +559,19 @@ def _edit_item_page(svc: PantryService, pid: int) -> str | None:
     current = next((i for i in svc.pantry() if i.product_id == pid), None)
     on_hand = ""
     if current is not None:
-        on_hand = (f'<div class="card spread"><span><b>On hand:</b> {_qty(current.quantity)} · '
+        on_hand = (f'<div class="card spread"><span><b>On hand:</b> {e(_amount(current.quantity, current.unit))} · '
                    f'<span class="{current.status}">{e(ui.human_left((current.gone_on - today).days, current.status))}</span></span>'
-                   f'<form method="post" action="../products/{pid}/quantity?next=pantry" class="row">'
-                   f'<button name="quantity" value="{_qty(max(0, current.quantity - 1))}" class="small">−</button>'
-                   f'<b>{_qty(current.quantity)}</b>'
-                   f'<button name="quantity" value="{_qty(current.quantity + 1)}" class="small">+</button></form></div>')
+                   f'<div class="row qtyedit">'
+                   f'<form method="post" action="../products/{pid}/quantity?stay=1">'
+                   f'<button name="quantity" value="{_qty(max(0, current.quantity - 1))}" class="small" aria-label="One fewer">−</button></form>'
+                   f'<form method="post" action="../products/{pid}/quantity?stay=1" class="row">'
+                   f'<input name="quantity" type="number" min="0" max="999" step="any" inputmode="decimal" required '
+                   f'value="{_qty(current.quantity)}" aria-label="How many are left">'
+                   + (f'<span class="muted">{e(current.unit)}</span>' if current.unit else "")
+                   + f'<button class="small">Set</button></form>'
+                   f'<form method="post" action="../products/{pid}/quantity?stay=1">'
+                   f'<button name="quantity" value="{_qty(current.quantity + 1)}" class="small" aria-label="One more">+</button></form>'
+                   f'</div></div>')
     history = "".join(
         f"""<div class="card entry"><span><b>{e(ui.friendly_date(h['purchased_at'], today))}</b>
           <span class="muted">{_qty(h['quantity'])} · {e(h['store'].title())} · {e(h['raw_name'])}
@@ -564,7 +588,8 @@ def _edit_item_page(svc: PantryService, pid: int) -> str | None:
           <label>Kept in <select name="storage">{_storage_options(p['storage'])}</select></label>
           <label>Lasts (days, unopened) <input name="shelf_life_days" type="number" min="1" value="{p['shelf_life_days']}"></label>
         </div>
-        <label>Category <select name="category">{_options(CATEGORIES, p['category'])}</select></label>
+        <div class="two">{_unit_field(p['unit'])}
+        <label>Category <select name="category">{_options(CATEGORIES, p['category'])}</select></label></div>
         <label class="check"><input type="checkbox" name="is_food" value="1"{" checked" if p['is_food'] else ""}>
           It's food <span class="muted">(non-food items stay out of the pantry list and meal ideas)</span></label>
         <div><button class="primary">Save</button></div>
@@ -909,14 +934,14 @@ def create_app(svc: PantryService) -> FastAPI:
     @app.post("/items")
     async def add_item(request: Request, name: str = Form(...), quantity: float = Form(1),
                        storage: str = Form(""), shelf_life_days: str = Form(""), store: str = Form("other"),
-                       purchased_at: str = Form("")):
+                       purchased_at: str = Form(""), unit: str = Form("")):
         if storage not in ("", *[k for k, _, _ in STORAGE]):
             storage = ""
         try:
             when = date.fromisoformat(purchased_at).isoformat() if purchased_at else None
             days = int(shelf_life_days) if shelf_life_days.strip() else None
             await svc.add_item(name, quantity, storage=storage or None, shelf_life_days=days,
-                               store=store.strip()[:40] or "other", purchased_at=when)
+                               store=store.strip()[:40] or "other", purchased_at=when, unit=unit)
         except ValueError as err:
             return HTMLResponse(_new_item_page(svc, f"Not added: {err}"), status_code=400)
         return back(request)
@@ -928,7 +953,8 @@ def create_app(svc: PantryService) -> FastAPI:
 
     @app.post("/items/{pid}")
     async def save_item(request: Request, pid: int, name: str = Form(...), storage: str = Form(...),
-                        shelf_life_days: int = Form(...), category: str = Form(...), is_food: str = Form("")):
+                        shelf_life_days: int = Form(...), category: str = Form(...), is_food: str = Form(""),
+                        unit: str = Form("")):
         p = svc.db.product(pid)
         if p is None or not name.strip():
             return to(request, "pantry")
@@ -936,6 +962,8 @@ def create_app(svc: PantryService) -> FastAPI:
             pid, name=name, category=category if category in CATEGORIES else p["category"],
             storage=storage if storage in [k for k, _, _ in STORAGE] else p["storage"],
             shelf_life_days=shelf_life_days, is_food=bool(is_food))
+        if target == pid or unit.strip():  # merging: a blank field shouldn't wipe the other item's unit
+            svc.db.set_unit(target, unit)
         await svc.publish_sensors()
         return to(request, f"items/{target}")
 
@@ -949,6 +977,8 @@ def create_app(svc: PantryService) -> FastAPI:
     async def quantity(request: Request, pid: int, quantity: float = Form(...)):
         svc.db.set_quantity(pid, max(0.0, min(quantity, 999.0)), note="panel")
         await svc.publish_sensors()
+        if request.query_params.get("stay"):  # from the item's own page: stay there
+            return to(request, f"items/{pid}")
         return back(request)
 
     @app.post("/costco/connect")

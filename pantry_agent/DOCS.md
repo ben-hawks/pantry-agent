@@ -82,6 +82,8 @@ To add something that didn't come on a receipt (farm stand eggs, garden tomatoes
 
 Your Claude can also look up and fix pantry details in chat. `get_pantry` shows where each item is kept, how many are on hand and when it'll be gone (search by name). `edit_pantry_item` changes where it's kept, how long it lasts, its category or name, so "we keep the bread in the freezer" sticks for future loaves too.
 
+**Units and quantities.** Each item can have an optional **unit** (Edit page, "+ Add item", or your Claude). Its quantity then counts in that unit, e.g. "4 lb" of chicken breasts instead of 4 packs, on the pantry list, the Shop list and the Claude in Chrome prompt. For an item counted in pounds, weighed receipt lines count their weight. On an item's Edit page you can type how many are left, or use − / +.
+
 ## Barcode scanning
 
 Tap **📷 Scan** on the Pantry or Shop tab, then choose a mode:

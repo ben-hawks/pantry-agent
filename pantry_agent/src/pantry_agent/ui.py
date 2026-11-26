@@ -139,6 +139,8 @@ body.dragging-meal,body.dragging-meal *{cursor:grabbing!important}
 .item .acts .edit{margin-right:auto}
 .item.shop.added .name,.item.shop.skipped .name{text-decoration:line-through;opacity:.6}
 .item.shop.not_found .name{opacity:.75}
+.qtyedit{gap:6px;flex-wrap:nowrap}.qtyedit input{width:72px;font:inherit;padding:6px 8px;border-radius:10px;
+  border:1px solid var(--line);background:var(--card);color:var(--fg);text-align:center}
 .cta textarea{width:100%;margin-top:10px;font:13px/1.4 ui-monospace,monospace;padding:10px;border-radius:10px;
   border:1px solid var(--line);background:var(--card2);color:var(--fg)}
 details.group summary{cursor:pointer;margin:14px 0 6px}

@@ -58,6 +58,7 @@ class PantryItem:
     days_per_unit: float | None = None
     bought_quantity: float = 1  # how many the last trip brought home
     stores: dict[str, int] = field(default_factory=dict)
+    unit: str = ""  # optional: what quantity counts ("lb", "breasts"); blank = packs/items
 
     @property
     def gone_on(self) -> date:

@@ -201,7 +201,11 @@ class PantryService:
                      for r in self.db.purchase_history()]
         adjustments = [Adjustment(r["product_id"], date.fromisoformat(r["at"]), r["kind"], r["quantity"])
                        for r in self.db.adjustments()]
-        return estimate(purchases, adjustments, drop_expired_after_days=self.s.drop_expired_after_days)
+        items = estimate(purchases, adjustments, drop_expired_after_days=self.s.drop_expired_after_days)
+        units = {r["id"]: r["unit"] for r in self.db.query("SELECT id, unit FROM products WHERE unit IS NOT NULL")}
+        for i in items:
+            i.unit = units.get(i.product_id) or ""
+        return items
 
     async def publish_sensors(self) -> None:
         items = self.pantry()
@@ -550,7 +554,7 @@ class PantryService:
 
     async def add_item(self, name: str, quantity: float = 1, *, storage: str | None = None,
                        shelf_life_days: int | None = None, store: str = "other",
-                       purchased_at: str | None = None) -> tuple[int, str]:
+                       purchased_at: str | None = None, unit: str | None = None) -> tuple[int, str]:
         """Add something that didn't come on a receipt. Reuses an existing product of that
         name; otherwise Claude fills in category, storage and shelf life (what you entered
         wins), with plain defaults if Claude is unavailable. Returns (product id, name)."""
@@ -593,6 +597,8 @@ class PantryService:
                                        storage=storage or row["storage"],
                                        shelf_life_days=shelf_life_days or row["shelf_life_days"],
                                        is_food=bool(row["is_food"]))
+        if unit is not None and unit.strip():
+            self.db.set_unit(pid, unit)
         self.db.add_manual_purchase(pid, max(quantity, 0.01), store or "other",
                                     purchased_at or self.now().date().isoformat(), name)
         await self.publish_sensors()
@@ -715,8 +721,9 @@ class PantryService:
 
     async def edit_item(self, product_id: int, *, name: str | None = None, storage: str | None = None,
                         shelf_life_days: int | None = None, category: str | None = None,
-                        is_food: bool | None = None) -> int:
-        """Change only what's given. Renaming onto an existing item merges them. Returns the id."""
+                        is_food: bool | None = None, unit: str | None = None) -> int:
+        """Change only what's given (unit "" clears it). Renaming onto an existing item merges
+        them. Returns the id."""
         p = self.db.product(product_id)
         if p is None:
             raise ValueError("unknown item")
@@ -731,6 +738,8 @@ class PantryService:
             storage=storage or p["storage"],
             shelf_life_days=shelf_life_days if shelf_life_days is not None else p["shelf_life_days"],
             is_food=p["is_food"] if is_food is None else is_food)
+        if unit is not None:
+            self.db.set_unit(pid, unit)
         await self.publish_sensors()
         return pid
 
@@ -1060,7 +1069,7 @@ class PantryService:
         rows = self.db.shopping_items()
         def item(r):
             return {"id": r["id"], "name": r["name"], "search_for": r["search_term"] or r["name"],
-                    "quantity": r["quantity"], "why": r["why"], "note": r["note"]}
+                    "quantity": r["quantity"], "unit": r["unit"] or "", "why": r["why"], "note": r["note"]}
         out = {}
         for store in self.STORES:
             mine = [r for r in rows if r["store"] == store]
@@ -1078,7 +1087,7 @@ class PantryService:
         """A ready-made request for Claude in Chrome."""
         cart = self.cart_list()
         def lines(store):
-            return "\n".join(f"- [item {i['id']}] {i['quantity']:g} × {i['search_for']}"
+            return "\n".join(f"- [item {i['id']}] {i['quantity']:g}{' ' + i['unit'] if i['unit'] else ''} × {i['search_for']}"
                              + (f" (our name: {i['name']})" if i["search_for"].lower() != i["name"].lower() else "")
                              for i in cart[store]["to_add"]) or "- (nothing)"
         return f"""Please fill our grocery carts in my browser. Do NOT check out, pay or place an order: stop once the items are in the carts so I can review them.

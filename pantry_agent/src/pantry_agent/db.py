@@ -174,6 +174,8 @@ class Database:
     # Columns added after the first release; ALTER TABLE keeps existing databases.
     _ADDED_COLUMNS = {
         "adjustments": {"created_at": "TEXT"},  # orders same-day corrections
+        "products": {"unit": "TEXT"},  # optional: what quantities count, e.g. "lb", "breasts"
+        "purchase_items": {"weight_lb": "REAL"},  # weighed items (from 0.13.0 on)
         "meal_suggestions": {
             "made": "INTEGER",            # 1 made, 0 not made, NULL not known yet
             "made_at": "TEXT",
@@ -202,11 +204,13 @@ class Database:
     # ---- shopping list ------------------------------------------------------
 
     def shopping_items(self, include_archived: bool = False) -> list[sqlite3.Row]:
-        where = "" if include_archived else "WHERE archived_at IS NULL"
-        return self.query(f"SELECT * FROM shopping_items {where} ORDER BY store, status, lower(name)")
+        where = "" if include_archived else "WHERE s.archived_at IS NULL"
+        return self.query(f"SELECT s.*, p.unit AS unit FROM shopping_items s LEFT JOIN products p ON p.id = s.product_id "
+                          f"{where} ORDER BY s.store, s.status, lower(s.name)")
 
     def shopping_item(self, item_id: int) -> sqlite3.Row | None:
-        rows = self.query("SELECT * FROM shopping_items WHERE id = ?", (item_id,))
+        rows = self.query("SELECT s.*, p.unit AS unit FROM shopping_items s LEFT JOIN products p "
+                          "ON p.id = s.product_id WHERE s.id = ?", (item_id,))
         return rows[0] if rows else None
 
     def add_shopping_item(self, *, name: str, store: str, source: str, quantity: float = 1,
@@ -371,17 +375,19 @@ class Database:
                 (source, receipt.store, external_id, purchased, receipt.total, receipt.note, _now()),
             ).lastrowid
             self._conn.executemany(
-                "INSERT INTO purchase_items (receipt_id, raw_name, product_id, quantity, unit_price, total_price) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                [(rid, ln.raw_name, product_ids.get(ln.raw_name), ln.quantity, ln.unit_price, ln.total_price)
-                 for ln in receipt.lines],
+                "INSERT INTO purchase_items (receipt_id, raw_name, product_id, quantity, unit_price, total_price, "
+                "weight_lb) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(rid, ln.raw_name, product_ids.get(ln.raw_name), ln.quantity, ln.unit_price, ln.total_price,
+                  ln.weight_lb) for ln in receipt.lines],
             )
         return rid
 
     def purchase_history(self) -> list[sqlite3.Row]:
         return self.query(
             "SELECT p.id AS product_id, p.name, p.category, p.is_food, p.storage, p.shelf_life_days, "
-            "r.purchased_at, r.store, SUM(i.quantity) AS quantity "
+            # An item counted in pounds counts a weighed line's weight instead of "1 pack".
+            "r.purchased_at, r.store, SUM(CASE WHEN lower(coalesce(p.unit, '')) IN ('lb', 'lbs', 'pound', 'pounds') "
+            "AND i.weight_lb > 0 THEN i.weight_lb ELSE i.quantity END) AS quantity "
             "FROM purchase_items i JOIN receipts r ON r.id = i.receipt_id "
             "JOIN products p ON p.id = i.product_id "
             "GROUP BY p.id, r.id ORDER BY r.purchased_at"
@@ -423,6 +429,10 @@ class Database:
         rows = self.query("SELECT * FROM products WHERE lower(name) = lower(?)", (name.strip(),))
         return rows[0] if rows else None
 
+    def set_unit(self, pid: int, unit: str | None) -> None:
+        unit = " ".join((unit or "").split())[:20] or None
+        self.execute("UPDATE products SET unit = ? WHERE id = ?", (unit, pid))
+
     def update_product(self, pid: int, *, name: str, category: str, storage: str, shelf_life_days: int,
                        is_food: bool) -> int:
         """Edit a product. Renaming it to another product's name merges the two (aliases,
@@ -437,6 +447,8 @@ class Database:
                 for table in ("product_aliases", "purchase_items", "adjustments", "quantity_adjustments", "barcodes",
                               "shopping_items"):
                     c.execute(f"UPDATE {table} SET product_id = ? WHERE product_id = ?", (target, pid))
+                c.execute("UPDATE products SET unit = coalesce(unit, (SELECT unit FROM products WHERE id = ?)) "
+                          "WHERE id = ?", (pid, target))
                 c.execute("DELETE FROM products WHERE id = ?", (pid,))
             c.execute("UPDATE products SET name = ?, category = ?, storage = ?, shelf_life_days = ?, is_food = ? "
                       "WHERE id = ?", (name, category, storage, max(1, int(shelf_life_days)), int(is_food), target))
