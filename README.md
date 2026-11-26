@@ -70,9 +70,9 @@ Ideas saved before 0.5.0 have no steps. Their recipe page has a **Write the reci
 
 ## After a meal: did you make it?
 
-Each meal idea lists the pantry items it **uses up entirely** (the pack of ground beef, the 8 oz of mushrooms), separately from ones it only dips into (rice, spices, a splash of milk). The morning after a planned meal (`meal_followup_at`, default 09:07) you get a notification:
+Each meal idea lists the pantry items it **uses up entirely** (the pack of ground beef, the 8 oz of mushrooms), and **how much it uses** of things you have a counted amount of: 2 of your "4 lb" of chicken, 3 of 12 eggs. Claude sees those amounts, in each item's unit, when it plans. Staples it only dips into (rice, spices, a splash of milk) are left alone. The morning after a planned meal (`meal_followup_at`, default 09:07) you get a notification:
 
-- **Made it:** those used-up items come off the pantry list, dated the day of the meal, so groceries bought since are unaffected. Then "How was it?" (**Loved it / It was OK / Not again**) feeds the household's preferences.
+- **Made it:** used-up items come off the pantry list, dated the day of the meal, so groceries bought since are unaffected, and the partial amounts come off what's on hand (4 lb of chicken becomes 2 lb). Then "How was it?" (**Loved it / It was OK / Not again**) feeds the household's preferences.
 - **Didn't make it:** nothing changes; the ingredients stay available for future ideas.
 - **No answer:** after `assume_meal_made_after_hours` (default 24) it's assumed made. Set 0 to change the pantry only on an explicit answer.
 

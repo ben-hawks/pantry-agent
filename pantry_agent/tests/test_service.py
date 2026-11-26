@@ -39,7 +39,7 @@ class FakeClaude:
         d, mt = slots[0].split(" ")
         return MenuPlan(ideas=[MenuIdea(name="Mushroom stroganoff", meal_type=mt, date=d, description="Uses mushrooms.",
                                         ingredients=["mushrooms", "egg noodles"], uses_pantry_items=["baby bella mushrooms"],
-                                        missing_items=["egg noodles"], uses_up=[], prep_minutes=30)])
+                                        missing_items=["egg noodles"], uses_up=[], uses_some=[], prep_minutes=30)])
 
     def week_groceries(self, *, pantry, preferences, meals, on_list, on_sale=""):
         from pantry_agent.models import PurchaseSuggestion, ShoppingAdvice

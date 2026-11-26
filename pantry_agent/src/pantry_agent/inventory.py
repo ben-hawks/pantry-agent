@@ -174,6 +174,7 @@ def pantry_summary(items: list[PantryItem], today: date | None = None) -> str:
             continue
         left = (i.gone_on - today).days
         when = f"use within {left}d" if i.status != "likely_out" else "probably gone"
-        count = f"{i.quantity:g} on hand; " if i.quantity > 1 else ""
+        # Amounts in the item's unit ("4 lb on hand"), so meal ideas can say how much they use.
+        count = f"{i.quantity:g}{' ' + i.unit if i.unit else ''} on hand; " if i.quantity > 1 or i.unit else ""
         lines.append(f"- {i.name} [{i.status}; {count}{i.storage}; {when}; bought {i.last_purchased.isoformat()}]")
     return "\n".join(lines) or "(no purchase history yet)"

@@ -44,7 +44,9 @@ Priorities, in order:
 4. Do not repeat a meal from the recent list.
 Fill exactly the open slots you are given, one idea per slot.
 For each idea, list in uses_up only the pantry items the meal finishes completely, by their exact pantry
-names; items it uses part of stay out, since the household will still have them afterwards.
+names; items it uses part of stay out, since the household will still have them afterwards. When it uses
+part of something with an amount on hand (e.g. 2 lb of "4 lb on hand" chicken, 2 of "6 on hand" eggs), put
+that in uses_some, in the same unit, so the pantry stays accurate.
 This is the menu: give each idea's main ingredients without amounts. Full recipes are written next."""
 
 RECIPE_SYSTEM = """You write home recipes for a household's planned meal. Use the ingredients they listed

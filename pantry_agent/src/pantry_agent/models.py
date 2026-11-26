@@ -58,6 +58,17 @@ class NormalizedBatch(BaseModel):
 
 # ---- Meal planning ------------------------------------------------------------
 
+class PantryUse(BaseModel):
+    item: str = Field(description="Pantry item name, copied exactly from the pantry list.")
+    amount: float = Field(description="How much the meal uses, in the same unit the pantry list shows it on hand "
+                                      "(e.g. 2 of '4 lb on hand' chicken = 2).")
+
+
+USES_SOME_DESC = ("Pantry items the meal uses only part of whose amount on hand is listed (e.g. '4 lb on hand', "
+                  "'6 on hand'), with how much it uses in that unit. Leave out items it finishes (those go in "
+                  "uses_up) and pantry staples like oil, spices and sauces.")
+
+
 class MealIdea(BaseModel):
     name: str = Field(description="Short meal name for a calendar, e.g. 'Sheet-pan chicken fajitas'.")
     meal_type: Literal["Breakfast", "Lunch", "Dinner", "Snack"]
@@ -70,6 +81,7 @@ class MealIdea(BaseModel):
         "The pantry items this meal finishes completely (e.g. the whole pack of ground beef, the 8 oz of "
         "mushrooms), copied exactly from the pantry list. Leave out anything it only uses some of: rice, "
         "spices, sauces, oils, a few eggs from a carton."))
+    uses_some: list[PantryUse] = Field(description=USES_SOME_DESC)
     prep_minutes: int
     servings: int = Field(description="How many people the ingredient amounts serve.")
     steps: list[str] = Field(description=(
@@ -83,7 +95,7 @@ class MealIdea(BaseModel):
         # Suggestions saved before uses_up (0.4.0) or recipes (0.5.0) existed still load;
         # a recipe for those is written on demand.
         if isinstance(data, dict):
-            data = {"uses_up": [], "servings": 0, "steps": [], **data}
+            data = {"uses_up": [], "uses_some": [], "servings": 0, "steps": [], **data}
         return data
 
 
@@ -124,6 +136,7 @@ class MenuIdea(BaseModel):
     uses_up: list[str] = Field(description=(
         "The pantry items this meal finishes completely, copied exactly from the pantry list. Leave out "
         "anything it only uses some of: rice, spices, sauces, oils, a few eggs from a carton."))
+    uses_some: list[PantryUse] = Field(description=USES_SOME_DESC)
     prep_minutes: int
 
 

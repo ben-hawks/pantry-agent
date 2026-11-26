@@ -484,7 +484,8 @@ class PantryService:
 
     async def report_meal(self, sid: int, made: bool, by: str = "", rating: int | None = None) -> str:
         """Record whether an accepted meal was made. If it was, the pantry items it
-        uses up are marked used as of the meal's date."""
+        uses up are marked used as of the meal's date, and the amounts it uses of
+        others come off what's on hand."""
         found = self.db.get_suggestion(sid)
         if not found:
             return "unknown meal"
@@ -507,6 +508,21 @@ class PantryService:
                 continue
             self.db.add_adjustment(pid, "used_up", note=f"meal {sid}: {idea.name}", at=idea.date)
             used.append(name)
+        on_hand = {i.product_id: i for i in self.pantry()}
+        for use in idea.uses_some:
+            pid = self.db.find_product(use.item)
+            item = on_hand.get(pid) if pid is not None else None
+            if item is None or use.amount <= 0:
+                unknown.append(use.item)
+                continue
+            left = round(item.quantity - use.amount, 2)
+            amount = f"{use.amount:g}{' ' + item.unit if item.unit else ''}"
+            if left <= 0:
+                self.db.add_adjustment(pid, "used_up", note=f"meal {sid}: {idea.name}", at=idea.date)
+                used.append(item.name)
+            else:
+                self.db.set_quantity(pid, left, note=f"meal {sid}: {idea.name}")
+                used.append(f"{amount} of {item.name} ({left:g}{' ' + item.unit if item.unit else ''} left)")
         if unknown:
             log.info("meal %s: no single pantry match for %s", sid, unknown)
         if by != "auto" and rating is None and row["rating"] is None:
@@ -537,7 +553,8 @@ class PantryService:
                     continue
                 _, idea = self.db.get_suggestion(row["id"])
                 when = "last night" if idea.meal_type == "Dinner" else f"{meal_day.strftime('%A')} ({idea.meal_type.lower()})"
-                uses = f" If you did, I'll mark {', '.join(idea.uses_up)} as used." if idea.uses_up else ""
+                parts = idea.uses_up + [f"{u.amount:g} of the {u.item}" for u in idea.uses_some]
+                uses = f" If you did, I'll take {', '.join(parts)} off the pantry list." if parts else ""
                 await self._notify_all(f"Did you make {idea.name}?", f"It was planned for {when}.{uses}",
                                        actions=[{"action": f"{ACTION_PREFIX}MADE_{row['id']}", "title": "Made it"},
                                                 {"action": f"{ACTION_PREFIX}NOTMADE_{row['id']}",
@@ -639,7 +656,9 @@ class PantryService:
         for row in self.db.meals_awaiting_outcome(before=self.now().date().isoformat()):
             _, idea = self.db.get_suggestion(row["id"])
             out.append({"id": row["id"], "date": idea.date, "meal_type": idea.meal_type, "name": idea.name,
-                        "uses_up": idea.uses_up, "asked": row["followup_sent_at"] is not None})
+                        "uses_up": idea.uses_up,
+                        "uses_some": [{"item": u.item, "amount": u.amount} for u in idea.uses_some],
+                        "asked": row["followup_sent_at"] is not None})
         return out
 
     async def shopping_advice(self):
