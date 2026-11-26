@@ -568,6 +568,35 @@ class PantryService:
         # Moving a meal into the future reopens "did you make it?"; follow-ups go by the new day.
         self.db.set_meal_field(sid, date=new_date, followup_sent_at=None)
 
+    STORAGES = ("fridge", "freezer", "pantry", "counter")
+
+    def find_products(self, name: str) -> list:
+        """Exact name first, then a substring match (for Claude's tools)."""
+        return self.db.query("SELECT * FROM products WHERE lower(name) = lower(?)", (name.strip(),)) or \
+            self.db.query("SELECT * FROM products WHERE lower(name) LIKE lower(?) ORDER BY name",
+                          (f"%{name.strip()}%",))
+
+    async def edit_item(self, product_id: int, *, name: str | None = None, storage: str | None = None,
+                        shelf_life_days: int | None = None, category: str | None = None,
+                        is_food: bool | None = None) -> int:
+        """Change only what's given. Renaming onto an existing item merges them. Returns the id."""
+        p = self.db.product(product_id)
+        if p is None:
+            raise ValueError("unknown item")
+        if storage is not None and storage not in self.STORAGES:
+            raise ValueError("storage must be fridge, freezer, pantry or counter")
+        if shelf_life_days is not None and not 1 <= shelf_life_days <= 3650:
+            raise ValueError("shelf_life_days must be between 1 and 3650")
+        if name is not None and not " ".join(name.split()):
+            raise ValueError("name is empty")
+        pid = self.db.update_product(
+            product_id, name=" ".join(name.split()) if name else p["name"], category=category or p["category"],
+            storage=storage or p["storage"],
+            shelf_life_days=shelf_life_days if shelf_life_days is not None else p["shelf_life_days"],
+            is_food=p["is_food"] if is_food is None else is_food)
+        await self.publish_sensors()
+        return pid
+
     # ---- barcode scanning --------------------------------------------------------
 
     SCAN_MODES = ("add", "used", "shop")

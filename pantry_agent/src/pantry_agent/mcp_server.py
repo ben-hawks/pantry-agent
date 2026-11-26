@@ -40,6 +40,10 @@ After a planned meal's day has passed, meals_to_confirm lists the ones nobody ha
 whether they made it (and how it was), then call report_meal; if they did, the pantry items it used
 up come off the pantry list. Unanswered meals are assumed made after a while.
 
+Pantry details: get_pantry shows where each item is kept and how long it has left. If your person says
+something is kept elsewhere or lasts a different time (e.g. "we freeze the chicken"), fix it with
+edit_pantry_item; if they used some, use update_pantry_item.
+
 Weekly groceries: ALDI is preferred (a pickup order on ALDI's own site), with Walmart for anything ALDI
 doesn't have. When alerts says the cart is ready, remind your person and offer the prompt from
 get_cart_list for them to paste into Claude in Chrome, which fills the carts in their own browser.
@@ -144,13 +148,49 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         token = get_access_token()
         return token.subject if token and token.subject else "not signed in"
 
-    @mcp.tool(description="What's estimated to be in the house. status: use_soon, fresh, expired, "
-                          "likely_out, or all.")
-    def get_pantry(status: str = "use_soon") -> list[dict]:
+    def describe(i) -> dict[str, Any]:
         today = date.today()
-        return [{"name": i.name, "status": i.status, "gone_in_days": (i.gone_on - today).days,
-                 "storage": i.storage, "last_bought": i.last_purchased.isoformat(), "usual_store": i.usual_store}
-                for i in svc.pantry() if i.is_food and (status == "all" or i.status == status)]
+        p = svc.db.product(i.product_id)
+        return {"name": i.name, "status": i.status, "gone_in_days": (i.gone_on - today).days,
+                "gone_on": i.gone_on.isoformat(), "spoils_on": i.spoils_on.isoformat(),
+                "runs_out_on": i.runs_out_on.isoformat() if i.runs_out_on else None,
+                "storage": i.storage, "shelf_life_days": p["shelf_life_days"] if p else None,
+                "category": i.category, "on_hand": i.quantity, "last_bought": i.last_purchased.isoformat(),
+                "usual_store": i.usual_store}
+
+    @mcp.tool(description="What's estimated to be in the house: where each item is kept, how many are on hand, "
+                          "and how long it has left (gone_on is the earlier of spoils_on and runs_out_on, the "
+                          "date it's usually used up by). status: use_soon, fresh, expired, likely_out, or all. "
+                          "`search` narrows to names containing it, e.g. 'chicken'.")
+    def get_pantry(status: str = "use_soon", search: str = "") -> list[dict[str, Any]]:
+        q = search.strip().lower()
+        return [describe(i) for i in svc.pantry()
+                if i.is_food and (status == "all" or i.status == status) and (not q or q in i.name.lower())]
+
+    @mcp.tool(description="Change a pantry item's details: storage (fridge, freezer, pantry or counter), "
+                          "shelf_life_days (how long it lasts unopened where it's kept), category, new_name "
+                          "(renaming onto an existing item merges the two), or is_food=false to drop it from "
+                          "the pantry list and meal planning. Leave out what shouldn't change. These are the "
+                          "item's settings, so they also apply to future purchases of it; e.g. moving chicken "
+                          "to the freezer means 'we freeze our chicken'. Confirm with your person first.")
+    async def edit_pantry_item(product_name: str, storage: str | None = None, shelf_life_days: int | None = None,
+                               category: str | None = None, new_name: str | None = None,
+                               is_food: bool | None = None) -> dict[str, Any]:
+        from .web import CATEGORIES
+        if category is not None and category not in CATEGORIES:
+            return {"error": f"category must be one of: {', '.join(CATEGORIES)}"}
+        rows = svc.find_products(product_name)
+        if len(rows) != 1:
+            return {"error": f"matched {len(rows)} items", "matches": [r["name"] for r in rows[:10]]}
+        try:
+            pid = await svc.edit_item(rows[0]["id"], name=new_name, storage=storage,
+                                      shelf_life_days=shelf_life_days, category=category, is_food=is_food)
+        except ValueError as err:
+            return {"error": str(err)}
+        item = next((i for i in svc.pantry() if i.product_id == pid), None)
+        if item is None or not item.is_food:
+            return {"updated": svc.db.product(pid)["name"], "note": "not on the pantry list (not food, or long gone)"}
+        return {"updated": item.name, **describe(item)}
 
     @mcp.tool(description="Regular purchases that are probably out or about to run out.")
     def get_restock_list() -> list[dict]:
@@ -215,8 +255,7 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
             return "kind must be used_up, tossed, still_have, or set_quantity"
         if kind == "set_quantity" and (quantity is None or quantity < 0):
             return "set_quantity needs a quantity of 0 or more"
-        rows = svc.db.query("SELECT id, name FROM products WHERE lower(name) = lower(?)", (product_name,)) or \
-            svc.db.query("SELECT id, name FROM products WHERE lower(name) LIKE lower(?)", (f"%{product_name}%",))
+        rows = svc.find_products(product_name)
         if len(rows) != 1:
             return f"matched {len(rows)} products: {', '.join(r['name'] for r in rows[:10]) or 'none'}"
         if kind == "set_quantity":

@@ -80,6 +80,8 @@ You can also answer in the Pantry panel's **How were these?** list, or through C
 
 To add something that didn't come on a receipt (farm stand eggs, garden tomatoes, a gift), use **+ Add item** on the Pantry tab, or tell your Claude: the connector's `add_pantry_item` tool does the same. Leave storage and shelf life blank and they're filled in the way receipt items are.
 
+Your Claude can also look up and fix pantry details in chat. `get_pantry` shows where each item is kept, how many are on hand and when it'll be gone (search by name). `edit_pantry_item` changes where it's kept, how long it lasts, its category or name, so "we keep the bread in the freezer" sticks for future loaves too.
+
 ## Barcode scanning
 
 Tap **📷 Scan** on the Pantry or Shop tab, then choose a mode:
