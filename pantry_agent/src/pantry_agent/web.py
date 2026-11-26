@@ -20,6 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from . import ui
 from .inventory import PantryItem, restock_candidates
 from .service import PantryService
+from .sources import barcodes
 from .ui import MEAL_ICON, STATUS_LABEL, STORAGE, e
 
 log = logging.getLogger(__name__)
@@ -273,7 +274,8 @@ def _shop_page(svc: PantryService) -> str:
            f'too, and Claude in Chrome reports back what it couldn\'t find.</p></div>') if todo else \
           '<div class="card cta"><p class="muted" style="margin:0">Nothing left to add. ✨</p></div>'
     return f"""<div class="spread"><h2>This week's cart</h2>
-        <form method="post" action="shop/refresh?next=shop"><button class="small">↻ Refresh list</button></form></div>
+        <div class="row"><a class="btn small" href="scan?mode=shop">\U0001F4F7 Scan</a>
+        <form method="post" action="shop/refresh?next=shop"><button class="small">↻ Refresh list</button></form></div></div>
       <div id="list">{cta}{"".join(groups)}</div>
       <details class="card" style="margin-top:16px"><summary><b>+ Add to the list</b></summary>
         <form method="post" action="shop/items?next=shop" class="form" style="margin-top:12px">
@@ -284,6 +286,112 @@ def _shop_page(svc: PantryService) -> str:
       <form method="post" action="shop/done?next=shop" style="margin-top:16px"
         onsubmit="return confirm('Clear this week\\'s list? Do this once the orders are placed.')">
         <button class="ghost">Done shopping: clear the list</button></form>"""
+
+
+# ---- Scan -------------------------------------------------------------------------
+
+SCAN_MODES = [("add", "➕ Add to pantry"), ("used", "✓ Used up"), ("shop", "\U0001F6D2 Shop list")]
+
+SCAN_JS = """
+(()=>{const $=id=>document.getElementById(id);
+const LABEL={add:'Add to pantry',used:'Mark used up',shop:'Add to Shop list'};
+let mode=new URLSearchParams(location.search).get('mode');if(!LABEL[mode])mode='add';
+let stream=null,detector=null,paused=false,busy=false,last={code:'',at:0},current=null;
+const inFrame=window.top!==window;
+function el(tag,text,attrs){const e=document.createElement(tag);if(text!=null)e.textContent=text;
+  for(const k in attrs||{})e.setAttribute(k,attrs[k]);return e;}
+function toast(m){let t=document.querySelector('.toast');if(!t){t=el('div',null,{class:'toast',role:'status'});document.body.append(t);}
+  t.textContent=m;t.hidden=false;clearTimeout(t._h);t._h=setTimeout(()=>t.hidden=true,3500);}
+async function post(url,data){let fd=data;if(!(data instanceof FormData)){fd=new FormData();for(const k in data)fd.append(k,data[k]);}
+  const r=await fetch(url,{method:'POST',body:fd}),j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(j.message||'Something went wrong ('+r.status+')');return j;}
+function setMode(m){mode=m;document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('on',b.dataset.mode===m));
+  history.replaceState(null,'','?mode='+m);$('fullscreen').href='scan?mode='+m;if(current)show(current);}
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>setMode(b.dataset.mode));
+function noCamera(msg){$('nocammsg').textContent=msg;$('nocam').hidden=false;$('view').hidden=true;if(inFrame)$('fullscreen').hidden=false;}
+async function startCamera(){
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)
+    return noCamera("Live scanning isn't available here. Take a photo of the barcode instead.");
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}});}
+  catch(e){const blocked=e.name==='NotAllowedError'||e.name==='SecurityError';
+    return noCamera(blocked?'Camera access is blocked here. Take a photo instead'+(inFrame?', or open the scanner full screen.':'.')
+                           :"Couldn't start the camera ("+e.name+"). Take a photo instead.");}
+  const v=$('video');v.srcObject=stream;await v.play().catch(()=>{});$('view').hidden=false;$('nocam').hidden=true;
+  if('BarcodeDetector' in window){try{const f=await BarcodeDetector.getSupportedFormats();
+    const want=['ean_13','ean_8','upc_a','upc_e'].filter(x=>f.includes(x));if(want.length)detector=new BarcodeDetector({formats:want});}catch(e){}}
+  loop();}
+async function loop(){const v=$('video');
+  while(stream){await new Promise(r=>setTimeout(r,detector?200:450));
+    if(paused||busy||v.readyState<2||document.hidden)continue;busy=true;
+    try{let codes=[];
+      if(detector){codes=(await detector.detect(v)).map(b=>b.rawValue);}
+      else{const c=document.createElement('canvas'),k=Math.min(1,960/v.videoWidth);c.width=v.videoWidth*k;c.height=v.videoHeight*k;
+        c.getContext('2d').drawImage(v,0,0,c.width,c.height);const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.75));
+        const fd=new FormData();fd.append('image',blob,'frame.jpg');codes=(await post('scan/decode',fd)).codes||[];}
+      if(codes.length)await found(codes[0]);
+    }catch(e){}finally{busy=false;}}}
+async function found(code,again){const now=Date.now();if(!again&&code===last.code&&now-last.at<4000)return;
+  last={code,at:now};paused=true;if(navigator.vibrate)navigator.vibrate(40);$('hint').textContent='Looking up '+code+'…';
+  try{show(await post('scan/lookup',{code}));}catch(e){toast(e.message);paused=false;}
+  $('hint').textContent='Point at a barcode';}
+function show(info){current=info;const r=$('result');r.replaceChildren();r.hidden=false;
+  r.append(el('h3',info.name||'Not recognised',{class:'scanname'}));
+  const meta=[info.brand&&!(info.name||'').includes(info.brand.split(',')[0])?info.brand:'',info.size].filter(Boolean);
+  if(info.product)meta.push(info.on_hand?'in the pantry: '+info.on_hand+' on hand':'in your pantry history');
+  else meta.push(info.online_name?'new to your pantry':(info.lookup_failed?"couldn't reach Open Food Facts":'not in Open Food Facts: say what it is'));
+  r.append(el('p',meta.join(' · '),{class:'meta'}),el('p',info.code,{class:'meta code'}));
+  const f=el('form',null,{class:'form'});
+  const needName=mode==='used'?!info.product:!info.name;
+  if(mode!=='used'||!info.product){const l=el('label',mode==='used'?'Which pantry item is this?':'Name');
+    const i=el('input',null,{name:'name',autocomplete:'off',placeholder:mode==='used'?'start typing…':'e.g. pizza sauce'});
+    i.value=mode==='used'?'':(info.name||'');if(mode==='used')i.setAttribute('list','pantrynames');if(needName)i.required=true;
+    l.append(i);f.append(l);}
+  if(mode!=='used'||(info.on_hand||0)>1){const l=el('label',mode==='used'?'How many did you use?':'How many');
+    const q=el('input',null,{name:'quantity',type:'number',min:'1',step:'any',inputmode:'decimal'});q.value='1';l.append(q);f.append(l);}
+  const row=el('div',null,{class:'row'});
+  const go=el('button',mode==='used'&&(info.on_hand||0)>1?'Mark one used':LABEL[mode],{class:'primary'});
+  const cancel=el('button','Cancel',{type:'button',class:'ghost'});row.append(go,cancel);f.append(row);r.append(f);
+  cancel.onclick=()=>{current=null;r.hidden=true;paused=false;};
+  f.onsubmit=async ev=>{ev.preventDefault();go.setAttribute('aria-busy','true');go.disabled=true;
+    const fe=n=>f.elements.namedItem(n);
+    const d={code:info.code,mode,name:fe('name')?fe('name').value:'',quantity:fe('quantity')?fe('quantity').value:'1'};
+    try{const j=await post('scan/apply',d);toast(j.message);$('log').prepend(el('li',j.message));
+      current=null;r.hidden=true;paused=false;}
+    catch(e){toast(e.message);go.removeAttribute('aria-busy');go.disabled=false;}};
+  const first=f.querySelector('input');if(first&&needName)first.focus();
+  r.scrollIntoView({behavior:'smooth',block:'nearest'});}
+$('photo').onchange=async()=>{const file=$('photo').files[0];if(!file)return;const fd=new FormData();fd.append('image',file);
+  $('photobtn').setAttribute('aria-busy','true');
+  try{const j=await post('scan/decode',fd);if(j.codes&&j.codes.length)await found(j.codes[0],true);
+      else toast('No barcode found in that photo. Try closer, flat-on, in good light.');}
+  catch(e){toast(e.message);}finally{$('photobtn').removeAttribute('aria-busy');$('photo').value='';}};
+$('typed').onsubmit=ev=>{ev.preventDefault();const v=$('code').value.trim();if(v){found(v,true);$('code').value='';}};
+window.addEventListener('pagehide',()=>{if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;});
+setMode(mode);startCamera();})();
+"""
+
+
+def _scan_page(svc: PantryService) -> str:
+    names = "".join(f'<option value="{e(i.name)}">' for i in sorted(svc.pantry(), key=lambda i: i.name) if i.is_food)
+    modes = "".join(f'<button type="button" class="chip" data-mode="{k}">{label}</button>' for k, label in SCAN_MODES)
+    return f"""<div class="spread"><h2>Scan a barcode</h2></div>
+      <div class="row" style="margin-bottom:12px">{modes}</div>
+      <div class="card scanner">
+        <div class="view" id="view" hidden><video id="video" playsinline muted></video><div class="aim"></div>
+          <p class="hint" id="hint">Point at a barcode</p></div>
+        <div id="nocam"><p id="nocammsg" class="muted" style="margin-top:0">Starting the camera…</p></div>
+        <div class="row" style="margin-top:12px">
+          <label class="btn" id="photobtn" for="photo">\U0001F4F7 Take a photo instead</label>
+          <input id="photo" type="file" accept="image/*" capture="environment" hidden>
+          <a id="fullscreen" class="btn ghost" href="scan" target="_top" hidden>Open full screen</a></div>
+        <form id="typed" class="row" style="margin-top:12px">
+          <input id="code" type="text" inputmode="numeric" autocomplete="off" aria-label="Barcode number"
+            placeholder="Type the number, or use a USB scanner" style="flex:1;min-width:0">
+          <button class="small">Look up</button></form>
+      </div>
+      <div id="result" class="card" hidden aria-live="polite"></div>
+      <ul id="log" class="muted scanlog"></ul>
+      <datalist id="pantrynames">{names}</datalist>"""
 
 
 # ---- Pantry tab -----------------------------------------------------------------
@@ -543,12 +651,44 @@ def create_app(svc: PantryService) -> FastAPI:
                            ("likely_out", "Probably gone"), ("expired", "Expired")])
         body = f"""<div class="toolbar"><input id="q" type="search" placeholder="Search the pantry…" aria-label="Search">
             <a class="btn primary" href="items/new">+ Add item</a>
+            <a class="btn" href="scan?mode=add">\U0001F4F7 Scan</a>
             <div class="row">{filters}</div></div>
           <div id="list">{"".join(groups) or '<div class="card"><p class="muted">No purchases yet. They appear as receipts come in.</p></div>'}</div>
           <p id="none" class="muted" hidden>Nothing matches.</p>
           <p class="muted" style="margin-top:20px">Expired items disappear {svc.s.drop_expired_after_days} days after they
           expire (<code>drop_expired_after_days</code>); purchase history is kept for learning.</p>"""
         return ui.layout("Pantry · Pantry", "pantry", body, _summary(svc, svc.pantry(), today), PANTRY_JS + LIVE_JS)
+
+    @app.get("/scan", response_class=HTMLResponse)
+    async def scan_page() -> str:
+        return ui.layout("Pantry · Scan", "scan", _scan_page(svc), "", SCAN_JS)
+
+    @app.post("/scan/decode")
+    async def scan_decode(image: UploadFile = File(...)):
+        data = await image.read(12 * 1024 * 1024 + 1)
+        if len(data) > 12 * 1024 * 1024:
+            return JSONResponse({"message": "That photo is too large"}, status_code=413)
+        try:
+            codes = await asyncio.to_thread(barcodes.decode, data)
+        except Exception as err:  # not an image, or a format Pillow can't read (e.g. HEIC)
+            log.info("barcode decode failed: %s", err)
+            return JSONResponse({"codes": [], "message": "Couldn't read that image"})
+        return JSONResponse({"codes": codes})
+
+    @app.post("/scan/lookup")
+    async def scan_lookup(code: str = Form(...)):
+        try:
+            return JSONResponse(await svc.lookup_barcode(code))
+        except ValueError as err:
+            return JSONResponse({"message": str(err)}, status_code=400)
+
+    @app.post("/scan/apply")
+    async def scan_apply(code: str = Form(...), mode: str = Form(...), name: str = Form(""),
+                         quantity: float = Form(1)):
+        try:
+            return JSONResponse({"ok": True, "message": await svc.scan_apply(code, mode, name, quantity)})
+        except ValueError as err:
+            return JSONResponse({"ok": False, "message": str(err)}, status_code=400)
 
     @app.get("/shop", response_class=HTMLResponse)
     async def shop_tab() -> str:

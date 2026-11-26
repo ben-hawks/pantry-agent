@@ -18,7 +18,7 @@ from .integrations.ha import ACTION_PREFIX, HomeAssistant
 from .inventory import Adjustment, PantryItem, Purchase, estimate, pantry_summary, restock_candidates
 from .llm import Claude
 from .models import ExtractedReceipt, MealIdea
-from .sources import imap_mail, receipt_scan
+from .sources import barcodes, imap_mail, receipt_scan
 from .sources.email_html import email_to_llm_text
 
 log = logging.getLogger(__name__)
@@ -31,6 +31,7 @@ class PantryService:
         self.claude = Claude(settings.anthropic_api_key, settings.model, settings.extraction_model)
         self.ha = HomeAssistant(settings.ha_url, settings.ha_token)
         self.beacon = BeaconClient(settings.beacon_url)
+        self.off = barcodes.OpenFoodFacts()
         self.grocy = GrocyClient(settings.grocy.url, settings.grocy.api_key) if settings.grocy.enabled else None
         self._lock = asyncio.Lock()  # one ingest/plan job at a time
         self.jobs: dict[str, str] = {}  # name -> 'waiting' | 'running', for the panel's busy buttons
@@ -566,6 +567,99 @@ class PantryService:
         self.db.update_suggestion_payload(sid, idea)
         # Moving a meal into the future reopens "did you make it?"; follow-ups go by the new day.
         self.db.set_meal_field(sid, date=new_date, followup_sent_at=None)
+
+    # ---- barcode scanning --------------------------------------------------------
+
+    SCAN_MODES = ("add", "used", "shop")
+    OFF_RETRY = timedelta(days=30)  # look again for codes Open Food Facts didn't have
+
+    async def lookup_barcode(self, code: str) -> dict:
+        """What a scanned code is: the pantry item it's linked to, else Open Food Facts' name."""
+        code = barcodes.normalize(code)
+        row = self.db.barcode(code)
+        stale = row is None or row["looked_up_at"] is None or (
+            row["off_name"] is None and row["product_id"] is None
+            and datetime.now(timezone.utc) - datetime.fromisoformat(row["looked_up_at"]) > self.OFF_RETRY)
+        online_error = False
+        if stale:
+            try:
+                info = await self.off.lookup(code)
+            except Exception as err:  # offline: still usable, just unnamed
+                log.warning("Open Food Facts lookup for %s failed: %s", code, err)
+                online_error = True
+            else:
+                self.db.save_barcode_lookup(code, off_name=info.display_name() if info else None,
+                                            brand=info.brand if info else "", size=info.size if info else "",
+                                            category=info.category if info else "")
+            row = self.db.barcode(code)
+        product = self.db.product(row["product_id"]) if row and row["product_id"] else None
+        item = next((i for i in self.pantry() if product and i.product_id == product["id"]), None)
+        return {
+            "code": code,
+            "product": {"id": product["id"], "name": product["name"]} if product else None,
+            "on_hand": item.quantity if item and item.status != "likely_out" else 0,
+            "status": item.status if item else None,
+            "name": product["name"] if product else (row["off_name"] if row else None),
+            "online_name": row["off_name"] if row else None,
+            "brand": row["brand"] if row else "",
+            "size": row["size"] if row else "",
+            "lookup_failed": online_error,
+        }
+
+    async def scan_apply(self, code: str, mode: str, name: str = "", quantity: float = 1) -> str:
+        """Act on a scanned code: add to the pantry, mark one used, or put it on the Shop list.
+        `name` names an unknown code (or picks the pantry item, for "used"); the code is
+        remembered for next time."""
+        code = barcodes.normalize(code)
+        if mode not in self.SCAN_MODES:
+            raise ValueError("mode must be add, used or shop")
+        quantity = quantity if quantity and quantity > 0 else 1
+        row = self.db.barcode(code)
+        product = self.db.product(row["product_id"]) if row and row["product_id"] else None
+        name = " ".join((name or "").split())
+        if name and product and name.lower() != product["name"].lower():
+            product = None  # they corrected the name: treat it as that item instead
+        if not product and name:
+            product = self.db.product_by_exact_name(name)
+
+        if mode == "add":
+            raw = name or (row["off_name"] if row else "") or (product["name"] if product else "")
+            if not raw:
+                raise ValueError("type what it is first")
+            pid, canonical = await self.add_item(product["name"] if product else raw, quantity, store="other")
+            self.db.link_barcode(code, pid)
+            return f"Added {quantity:g} × {canonical}"
+
+        if mode == "used":
+            if not product:
+                raise ValueError("pick which pantry item this is")
+            self.db.link_barcode(code, product["id"])
+            item = next((i for i in self.pantry() if i.product_id == product["id"]), None)
+            if item and item.quantity > 1 and item.status != "likely_out":
+                left = max(0, item.quantity - quantity)
+                self.db.set_quantity(product["id"], left, note="scan")
+                msg = f"{product['name']}: {left:g} left" if left else f"{product['name']}: used up"
+            else:
+                self.db.add_adjustment(product["id"], "used_up")
+                msg = f"{product['name']}: used up"
+            await self.publish_sensors()
+            return msg
+
+        # shop
+        label = product["name"] if product else (name or (row["off_name"] if row else ""))
+        if not label:
+            raise ValueError("type what it is first")
+        if product:
+            self.db.link_barcode(code, product["id"])
+        open_row = next((r for r in self.db.shopping_items()
+                         if r["status"] == "needed" and r["name"].lower() == label.lower()), None)
+        if open_row:
+            self.db.update_shopping_item(open_row["id"], quantity=open_row["quantity"] + quantity)
+            return f"{label}: {open_row['quantity'] + quantity:g} on the Shop list"
+        item_id = self.add_to_shopping_list(label, quantity, why="scanned")
+        if not product and row and row["off_name"]:
+            self.db.update_shopping_item(item_id, search_term=row["off_name"])
+        return f"Added {quantity:g} × {label} to the Shop list"
 
     # ---- weekly cart (ALDI pickup first, Walmart for the rest) ----------------------
 

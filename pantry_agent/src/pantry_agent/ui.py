@@ -138,6 +138,14 @@ body.dragging-meal,body.dragging-meal *{cursor:grabbing!important}
 .cta textarea{width:100%;margin-top:10px;font:13px/1.4 ui-monospace,monospace;padding:10px;border-radius:10px;
   border:1px solid var(--line);background:var(--card2);color:var(--fg)}
 details.group summary{cursor:pointer;margin:14px 0 6px}
+.scanner .view{position:relative;border-radius:12px;overflow:hidden;background:#000;aspect-ratio:4/3;max-height:60vh}
+.scanner video{width:100%;height:100%;object-fit:cover;display:block}
+.scanner .aim{position:absolute;left:10%;right:10%;top:34%;bottom:34%;border:3px solid rgba(255,255,255,.9);border-radius:12px;
+  box-shadow:0 0 0 999px rgba(0,0,0,.28)}
+.scanner .hint{position:absolute;left:0;right:0;bottom:10px;margin:0;text-align:center;color:#fff;font-size:13px;text-shadow:0 1px 3px #000}
+#result{margin-top:12px}#result h3{margin:0 0 4px}#result .meta{margin:2px 0;font-size:13px;color:var(--muted)}
+#result .code{font-family:ui-monospace,monospace;font-size:12px}
+.scanlog{padding-left:18px;font-size:13px}
 .form{display:grid;gap:12px;max-width:560px}
 .form label{display:grid;gap:4px;font-weight:600;font-size:14px;min-width:0}
 .form label span.muted{font-weight:400}

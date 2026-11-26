@@ -80,6 +80,23 @@ You can also answer in the Pantry panel's **How were these?** list, or through C
 
 To add something that didn't come on a receipt (farm stand eggs, garden tomatoes, a gift), use **+ Add item** on the Pantry tab, or tell your Claude: the connector's `add_pantry_item` tool does the same. Leave storage and shelf life blank and they're filled in the way receipt items are.
 
+## Barcode scanning
+
+Tap **📷 Scan** on the Pantry or Shop tab, then choose a mode:
+- **Add to pantry** records it like a hand-added item.
+- **Used up** takes one off if you have several, otherwise marks the item used up.
+- **Shop list** puts it on this week's cart, or bumps the quantity if it's already there.
+
+**How codes are read:**
+- **Live viewfinder** reads codes continuously. Android Chrome uses the phone's built-in detector; elsewhere (iPhone included) frames go to the add-on and are decoded there (zxing-cpp).
+- **Camera blocked:** if Home Assistant's frame doesn't allow the camera, use **Take a photo instead** or **Open full screen**.
+- **By hand:** type the number in the box, or use a USB/Bluetooth scanner, which types into it.
+
+**Lookups and learning:**
+- Codes are looked up in [Open Food Facts](https://world.openfoodfacts.org) (only the barcode is sent) and cached.
+- Store-brand items it doesn't know just need a name once.
+- After the first add or "used up", each barcode is remembered as that pantry item.
+
 ## Weekly groceries: ALDI pickup first, then Walmart
 
 The **Shop** tab builds this week's list from:

@@ -114,6 +114,17 @@ CREATE TABLE IF NOT EXISTS store_misses (
     at TEXT NOT NULL,
     PRIMARY KEY (name, store)
 );
+-- Scanned barcodes: what Open Food Facts said, and which pantry item it is once known.
+CREATE TABLE IF NOT EXISTS barcodes (
+    code TEXT PRIMARY KEY,           -- EAN-13 (UPC-A gets a leading 0)
+    product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+    off_name TEXT,                   -- NULL: not in Open Food Facts
+    brand TEXT,
+    size TEXT,
+    category TEXT,
+    looked_up_at TEXT,
+    linked_at TEXT
+);
 CREATE TABLE IF NOT EXISTS sync_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -212,6 +223,24 @@ class Database:
                           "WHERE pi.product_id = ? ORDER BY r.purchased_at DESC LIMIT 1", (product_id,))
         q = rows[0]["quantity"] if rows else 1
         return q if q and q >= 1 and q == int(q) else 1  # weighed items (2.3 lb) count as 1
+
+    # ---- barcodes -----------------------------------------------------------
+
+    def barcode(self, code: str) -> sqlite3.Row | None:
+        rows = self.query("SELECT * FROM barcodes WHERE code = ?", (code,))
+        return rows[0] if rows else None
+
+    def save_barcode_lookup(self, code: str, *, off_name: str | None, brand: str = "", size: str = "",
+                            category: str = "") -> None:
+        self.execute("INSERT INTO barcodes (code, off_name, brand, size, category, looked_up_at) "
+                     "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET off_name = excluded.off_name, "
+                     "brand = excluded.brand, size = excluded.size, category = excluded.category, "
+                     "looked_up_at = excluded.looked_up_at", (code, off_name, brand, size, category, _now()))
+
+    def link_barcode(self, code: str, product_id: int) -> None:
+        self.execute("INSERT INTO barcodes (code, product_id, linked_at) VALUES (?, ?, ?) "
+                     "ON CONFLICT(code) DO UPDATE SET product_id = excluded.product_id, linked_at = excluded.linked_at",
+                     (code, product_id, _now()))
 
     # ---- sync state ---------------------------------------------------------
 
@@ -344,7 +373,8 @@ class Database:
             target = pid
             if other is not None and other["id"] != pid:
                 target = other["id"]
-                for table in ("product_aliases", "purchase_items", "adjustments", "quantity_adjustments"):
+                for table in ("product_aliases", "purchase_items", "adjustments", "quantity_adjustments", "barcodes",
+                              "shopping_items"):
                     c.execute(f"UPDATE {table} SET product_id = ? WHERE product_id = ?", (target, pid))
                 c.execute("DELETE FROM products WHERE id = ?", (pid,))
             c.execute("UPDATE products SET name = ?, category = ?, storage = ?, shelf_life_days = ?, is_food = ? "

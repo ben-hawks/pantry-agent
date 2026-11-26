@@ -17,6 +17,8 @@ dependencies = [
   "python-multipart>=0.0.9",
   "curl_cffi>=0.7",
   "mcp>=2.3,<3",
+  "zxing-cpp>=3.2,<4",
+  "pillow>=10",
 ]
 
 [project.optional-dependencies]
