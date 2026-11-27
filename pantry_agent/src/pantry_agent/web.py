@@ -754,7 +754,10 @@ async def _change_page(svc: PantryService, day: str, meal_type: str, note: str =
     recipes = "".join(f'<option value="{e(r["name"])}">{e(r["name"])}</option>' for r in svc.db.cookbook())
     head = (f'<h2 style="margin-top:6px">{e(name)}</h2><p class="muted">{e(when)}'
             + (" · idea, not on the plan yet" if pending else "") + "</p>"
-            + (f'<p><a href="recipes/{sid}">See the recipe</a></p>' if sid else "")) if name else \
+            + '<div class="row">'
+            + (f'<a class="btn ghost small" href="recipes/{sid}">See the recipe</a>' if sid else "")
+            + (f'<form method="post" action="suggestions/{sid}/accept?next="><button class="primary small">Add to Beacon</button></form>'
+               if pending else "") + "</div>") if name else \
         f'<h2 style="margin-top:6px">Nothing planned</h2><p class="muted">{e(when)}</p>'
     swap_cookbook = (f'<form method="post" action="change/replace" class="row">{hidden}'
                      f'<select name="recipe" class="field" style="flex:1;min-width:0">{recipes}</select>'
@@ -793,8 +796,16 @@ def _recipe_page(svc: PantryService, sid: int) -> str | None:
     row, idea = found
     today = date.today()
     badges = [f"⏱ about {idea.prep_minutes} min"] + ([f"\U0001F465 serves {idea.servings}"] if idea.servings else [])
+    skipped = row["status"] == "expired" and row["decided_at"]  # skipped by someone, not just out of date
     on_plan = {"accepted": "\U0001F4C5 On the Beacon plan", "pending": "\U0001F914 Waiting for a decision",
-               "rejected": "Passed on", "expired": "Expired"}.get(row["status"], row["status"])
+               "rejected": "Not for us", "expired": "Skipped" if skipped else "Expired"}.get(row["status"], row["status"])
+    decide = ""
+    if row["status"] == "pending":  # reviewing an idea: decide right here
+        decide = (f'<div class="decide noprint">'
+                  f'<form method="post" action="../suggestions/{sid}/accept?next="><button class="primary">Add to Beacon</button></form>'
+                  f'<form method="post" action="../suggestions/{sid}/skip?next="><button class="ghost" title="Not this time; it can be suggested again">Skip</button></form>'
+                  f'<form method="post" action="../suggestions/{sid}/reject?next="><button class="ghost" title="Don\'t suggest it again">Not for us</button></form>'
+                  f'</div>')
     ingredients = "".join(f'<label><input type="checkbox"><span>{e(x)}</span></label>' for x in idea.ingredients)
     if idea.steps:
         method = '<ol class="steps">' + "".join(f"<li>{e(s)}</li>" for s in idea.steps) + "</ol>"
@@ -816,6 +827,7 @@ def _recipe_page(svc: PantryService, sid: int) -> str | None:
       <div class="hero"><div class="when">{MEAL_ICON.get(idea.meal_type, "")} {e(ui.friendly_date(idea.date, today))} · {e(idea.meal_type)}</div>
       <h1>{e(idea.name)}</h1>
       <div class="row muted">{" · ".join(e(b) for b in badges)} · {e(on_plan)}</div>
+      {decide}
       <p style="margin-top:10px">{e(idea.description)}</p>
       <div class="row noprint" style="margin-top:10px"><button id="cook" class="primary">\U0001F373 Cook mode</button>
         <button type="button" onclick="print()" class="ghost">Print</button>

@@ -140,6 +140,8 @@ body.dragging-meal,body.dragging-meal *{cursor:grabbing!important}
 .item.shop.added .name,.item.shop.skipped .name{text-decoration:line-through;opacity:.6}
 .item.shop.not_found .name{opacity:.75}
 .chip .amt{font-weight:600;opacity:.8}
+.decide{display:grid;grid-template-columns:1.5fr 1fr 1.3fr;gap:8px;margin-top:12px}
+.decide button{width:100%;justify-content:center;white-space:nowrap}
 .field{font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
 form.choice{display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:center;margin-top:10px}
 form.choice button{white-space:nowrap}

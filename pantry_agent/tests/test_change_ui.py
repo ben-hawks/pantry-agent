@@ -101,3 +101,20 @@ async def test_notification_and_duet_skip_are_neutral(svc):  # noqa: F811
     assert res == "skipped; it can be suggested another time"
     likes = preferences.preference_summary(svc.db, svc.pantry())
     assert "Fish tacos" not in likes and "Mushroom stroganoff" not in likes
+
+
+async def test_review_page_has_add_skip_not_for_us(svc):  # noqa: F811
+    sid = svc.db.add_suggestion(idea())
+    async with panel(svc) as http:
+        page = (await http.get(f"/recipes/{sid}")).text
+        for verb in ("accept", "skip", "reject"):
+            assert f'action="../suggestions/{sid}/{verb}?next="' in page
+        change = (await http.get(f"/change?date={DAY}&meal_type=Dinner")).text
+        assert f'action="suggestions/{sid}/accept?next="' in change
+        await http.post(f"/suggestions/{sid}/skip?next=")
+        page = (await http.get(f"/recipes/{sid}")).text
+        assert "Skipped" in page and f"/suggestions/{sid}/accept" not in page  # decided: no buttons
+    old = svc.db.add_suggestion(idea("Stew", (TODAY - timedelta(days=2)).isoformat()))
+    svc.db.expire_stale_suggestions(TODAY.isoformat())
+    async with panel(svc) as http:
+        assert "Expired" in (await http.get(f"/recipes/{old}")).text  # ran out of time, nobody skipped it
