@@ -259,23 +259,27 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         token = get_access_token()
         return token.subject if token and token.subject else "not signed in"
 
-    def describe(i) -> dict[str, Any]:
+    def describe(i, held=None) -> dict[str, Any]:
         today = date.today()
         p = svc.db.product(i.product_id)
+        held = (held if held is not None else svc.reservations()).get(i.name.lower(), [])
         return {"name": i.name, "status": i.status, "gone_in_days": (i.gone_on - today).days,
                 "gone_on": i.gone_on.isoformat(), "spoils_on": i.spoils_on.isoformat(),
                 "runs_out_on": i.runs_out_on.isoformat() if i.runs_out_on else None,
                 "storage": i.storage, "shelf_life_days": p["shelf_life_days"] if p else None,
                 "category": i.category, "on_hand": i.quantity, "unit": i.unit or "items", "last_bought": i.last_purchased.isoformat(),
-                "usual_store": i.usual_store}
+                "usual_store": i.usual_store,
+                "set_aside": [{"meal": r.meal, "date": r.day.isoformat(), "amount": "all" if r.amount is None else r.amount,
+                               "planned": r.planned} for r in held]}
 
     @mcp.tool(description="What's estimated to be in the house: where each item is kept, how many are on hand, "
                           "and how long it has left (gone_on is the earlier of spoils_on and runs_out_on, the "
-                          "date it's usually used up by). status: use_soon, fresh, expired, likely_out, or all. "
+                          "date it's usually used up by), and `set_aside`: upcoming planned meals and waiting ideas counting on it. status: use_soon, fresh, expired, likely_out, or all. "
                           "`search` narrows to names containing it, e.g. 'chicken'.")
     def get_pantry(status: str = "use_soon", search: str = "") -> list[dict[str, Any]]:
         q = search.strip().lower()
-        return [describe(i) for i in svc.pantry()
+        held = svc.reservations()
+        return [describe(i, held) for i in svc.pantry()
                 if i.is_food and (status == "all" or i.status == status) and (not q or q in i.name.lower())]
 
     @mcp.tool(description="Change a pantry item's details: storage (fridge, freezer, pantry, spice_rack or counter), "

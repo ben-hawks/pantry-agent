@@ -165,9 +165,32 @@ def restock_candidates(items: list[PantryItem], today: date | None = None, withi
             and (i.status == "likely_out" or (i.runs_out_on is not None and i.runs_out_on <= soon))]
 
 
-def pantry_summary(items: list[PantryItem], today: date | None = None) -> str:
-    """Compact text for prompts: food on hand, soonest-expiring first."""
+@dataclass
+class Reservation:
+    """Food an upcoming meal (planned, or an idea waiting for an answer) is counting on."""
+    meal: str
+    day: date
+    amount: float | None  # None: the meal uses all of it
+    planned: bool         # on the plan (vs an idea)
+
+
+def _reserved_text(i: PantryItem, held: list[Reservation]) -> str:
+    unit = f" {i.unit}" if i.unit else ""
+    who = ", ".join(f"{r.meal} ({r.day.strftime('%a')}{'' if r.planned else ', idea'})" for r in held)
+    if any(r.amount is None for r in held):
+        return f"all set aside for {who}; none free; "
+    total = sum(r.amount for r in held)
+    free = max(0.0, round(i.quantity - total, 2))
+    return f"{total:g}{unit} set aside for {who}; {f'{free:g}{unit} free' if free else 'none free'}; "
+
+
+def pantry_summary(items: list[PantryItem], today: date | None = None,
+                   reserved: dict[str, list[Reservation]] | None = None) -> str:
+    """Compact text for prompts: food on hand, soonest-expiring first. With `reserved`
+    (lower-case item name -> upcoming meals counting on it), each line says what's
+    already spoken for and what's free."""
     today = today or date.today()
+    reserved = reserved or {}
     lines = []
     for i in items:
         if not i.is_food or i.status in ("expired",):
@@ -176,5 +199,7 @@ def pantry_summary(items: list[PantryItem], today: date | None = None) -> str:
         when = f"use within {left}d" if i.status != "likely_out" else "probably gone"
         # Amounts in the item's unit ("4 lb on hand"), so meal ideas can say how much they use.
         count = f"{i.quantity:g}{' ' + i.unit if i.unit else ''} on hand; " if i.quantity > 1 or i.unit else ""
-        lines.append(f"- {i.name} [{i.status}; {count}{i.storage}; {when}; bought {i.last_purchased.isoformat()}]")
+        held = reserved.get(i.name.lower())
+        spoken = _reserved_text(i, held) if held else ""
+        lines.append(f"- {i.name} [{i.status}; {count}{spoken}{i.storage}; {when}; bought {i.last_purchased.isoformat()}]")
     return "\n".join(lines) or "(no purchase history yet)"

@@ -47,6 +47,8 @@ For each idea, list in uses_up only the pantry items the meal finishes completel
 names; items it uses part of stay out, since the household will still have them afterwards. When it uses
 part of something with an amount on hand (e.g. 2 lb of "4 lb on hand" chicken, 2 of "6 on hand" eggs), put
 that in uses_some, in the same unit, so the pantry stays accurate.
+Food "set aside" for meals already planned or waiting for an answer isn't available: plan only with what's
+free, and treat an item with none free as taken (buy more if a meal really needs it).
 This is the menu: give each idea's main ingredients without amounts. Full recipes are written next."""
 
 RECIPE_SYSTEM = """You write home recipes for a household's planned meal. Use the ingredients they listed
@@ -54,7 +56,7 @@ RECIPE_SYSTEM = """You write home recipes for a household's planned meal. Use th
 notes say otherwise), and write clear steps a home cook can follow without looking
 anything up: one action per step, with times, temperatures and doneness cues."""
 
-FIT_SYSTEM = """A household is planning to cook one of their own recipes. Compare its ingredients with what's in their pantry (amounts on hand are shown in each item's unit) and say which pantry items it uses, what they need to buy, which pantry items it finishes, and how much it uses of the others."""
+FIT_SYSTEM = """A household is planning to cook one of their own recipes. Compare its ingredients with what's in their pantry (amounts on hand are shown in each item's unit) and say which pantry items it uses, what they need to buy, which pantry items it finishes, and how much it uses of the others. Only the free amount counts: food set aside for other planned meals isn't available, so buy what's short."""
 
 DEALS_SYSTEM = """You help a household save money on groceries. From this week's ads, pick the deals worth their attention: food and household items they buy regularly (best when the sale price beats what they usually pay), things their planned meals need, and a few new items that fit what they like. Skip general merchandise, things they never buy, and anything their notes say they avoid. At most 15 picks, best savings first; if nothing is worthwhile, pick nothing."""
 

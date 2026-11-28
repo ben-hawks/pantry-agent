@@ -15,7 +15,8 @@ from .db import Database
 from .integrations.beacon import BeaconClient
 from .integrations.grocy import GrocyClient
 from .integrations.ha import ACTION_PREFIX, HomeAssistant
-from .inventory import Adjustment, PantryItem, Purchase, estimate, pantry_summary, restock_candidates
+from .inventory import (Adjustment, PantryItem, Purchase, Reservation, estimate, pantry_summary,
+                        restock_candidates)
 from .llm import Claude
 from .models import STORAGES, ExtractedReceipt, MealIdea
 from .sources import barcodes, flyers, imap_mail, receipt_scan
@@ -207,6 +208,36 @@ class PantryService:
             i.unit = units.get(i.product_id) or ""
         return items
 
+    def reservations(self) -> dict[str, list[Reservation]]:
+        """What upcoming meals are counting on: planned meals not yet made, and ideas waiting for
+        an answer, from today on. Keyed by lower-case pantry item name."""
+        today = self.now().date()
+        out: dict[str, list[Reservation]] = {}
+        names: dict[str, str | None] = {}
+
+        def key(name: str) -> str | None:
+            if name not in names:
+                pid = self.db.find_product(name)
+                row = self.db.product(pid) if pid is not None else None
+                names[name] = (row["name"] if row else name).lower()
+            return names[name]
+
+        rows = self.db.query("SELECT id, status FROM meal_suggestions WHERE date >= ? AND "
+                             "((status = 'accepted' AND made IS NULL) OR status = 'pending') ORDER BY date",
+                             (today.isoformat(),))
+        for r in rows:
+            _, idea = self.db.get_suggestion(r["id"])
+            day, planned = date.fromisoformat(idea.date), r["status"] == "accepted"
+            for name in idea.uses_up:
+                out.setdefault(key(name), []).append(Reservation(idea.name, day, None, planned))
+            for u in idea.uses_some:
+                out.setdefault(key(u.item), []).append(Reservation(idea.name, day, u.amount, planned))
+        return out
+
+    def pantry_for_planning(self, items: list[PantryItem] | None = None) -> str:
+        """The pantry as Claude should plan from it: what's free after upcoming meals."""
+        return pantry_summary(items if items is not None else self.pantry(), self.now().date(), self.reservations())
+
     async def publish_sensors(self) -> None:
         items = self.pantry()
         use_soon = [i for i in items if i.status == "use_soon" and i.is_food]
@@ -240,7 +271,7 @@ class PantryService:
         items = self.pantry()
         log.info("suggest: planning %d meal(s) for %s", len(open_slots), ", ".join(open_slots))
         menu = await asyncio.to_thread(
-            self.claude.plan_menu, pantry=pantry_summary(items),
+            self.claude.plan_menu, pantry=self.pantry_for_planning(items),
             preferences=preferences.preference_summary(self.db, items),
             recent_meals=preferences.recent_meals(self.db), slots=open_slots,
             household_notes=self.s.household_notes, note=note, cookbook=self.cookbook_summary())
@@ -379,7 +410,7 @@ class PantryService:
         on_list = self.db.shopping_items()
         items = self.pantry()
         advice = await asyncio.to_thread(
-            self.claude.week_groceries, pantry=pantry_summary(items),
+            self.claude.week_groceries, pantry=self.pantry_for_planning(items),
             preferences=preferences.preference_summary(self.db, items), meals="\n".join(meals),
             on_list="\n".join(f"- {r['name']}" for r in on_list), on_sale=on_sale)
         have = {r["name"].lower() for r in on_list} | meal_needs  # meal needs come with the meal
@@ -903,7 +934,7 @@ class PantryService:
             raise ValueError(f"{meal_type} on {_day(day)} already has {taken[0].get('name')}; move or remove it first")
         fit = None
         try:
-            fit = await asyncio.to_thread(self.claude.fit_recipe, pantry=pantry_summary(self.pantry()),
+            fit = await asyncio.to_thread(self.claude.fit_recipe, pantry=self.pantry_for_planning(),
                                           name=r["name"], ingredients=r["ingredients"])
         except Exception as err:  # still plan it; it just won't know what's missing
             log.warning("couldn't compare %s with the pantry: %s", r["name"], err)
