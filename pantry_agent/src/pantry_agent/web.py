@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from . import ui
 from .inventory import PantryItem, restock_candidates
 from .service import PantryService
-from .sources import barcodes
+from .sources import barcodes, receipt_scan
 from .ui import MEAL_ICON, STATUS_LABEL, STORAGE, e
 
 log = logging.getLogger(__name__)
@@ -50,6 +50,15 @@ def _job_button(svc: PantryService, job: str, label: str, busy: str, cls: str, n
     return (f'<form method="post" action="run/{job}?next={nxt}" class="row" style="display:inline-flex">'
             f'<button class="{cls}" data-job="{job}" data-busy="{e(busy)}"{" disabled aria-busy=\"true\"" if state else ""}>'
             f'{e(text)}</button>{note}</form>')
+
+
+def _job_submit(svc: PantryService, job: str, label: str, busy: str, cls: str) -> str:
+    """A job button inside a shared form (formaction picks the job), e.g. the Meals tab's planning
+    bar where both buttons send the same one-off instructions."""
+    state = svc.jobs.get(job)
+    text = (busy if state == "running" else "Waiting for another job…") if state else label
+    return (f'<button class="{cls}" formaction="run/{job}?next=" data-job="{job}" data-busy="{e(busy)}"'
+            f'{" disabled aria-busy=\"true\"" if state else ""}>{e(text)}</button>')
 
 
 def _qty(x: float) -> str:
@@ -475,6 +484,102 @@ def _scan_page(svc: PantryService) -> str:
       <datalist id="pantrynames">{names}</datalist>"""
 
 
+# ---- Receipt scanner ----------------------------------------------------------------
+
+RECEIPT_JS = """
+(()=>{const $=id=>document.getElementById(id);const inFrame=window.top!==window;
+let stream=null,shots=[];
+function el(tag,text,attrs){const e=document.createElement(tag);if(text!=null)e.textContent=text;
+  for(const k in attrs||{})e.setAttribute(k,attrs[k]);return e;}
+function render(){const box=$('shots');box.replaceChildren();
+  shots.forEach((s,i)=>{const d=el('div',null,{class:'shot'});
+    if(s.url){d.append(el('img',null,{src:s.url,alt:'Photo '+(i+1)}));}else{d.append(el('span','📄 '+s.name,{class:'pdf'}));}
+    d.append(el('b',String(i+1),{class:'n'}));
+    const x=el('button','×',{type:'button',class:'x','aria-label':'Remove photo '+(i+1)});
+    x.onclick=()=>{if(s.url)URL.revokeObjectURL(s.url);shots.splice(i,1);render();};d.append(x);box.append(d);});
+  $('send').disabled=!shots.length;$('modebox').hidden=shots.length<2;
+  $('send').textContent=shots.length<2?'Read receipt':($('one').checked?'Read as one receipt ('+shots.length+' photos)':'Read '+shots.length+' receipts');}
+function add(blob,name){shots.push({blob,name,url:blob.type.startsWith('image/')?URL.createObjectURL(blob):null});render();
+  $('shots').lastChild&&$('shots').lastChild.scrollIntoView({behavior:'smooth',block:'nearest',inline:'end'});}
+function noCamera(msg){$('nocammsg').textContent=msg;$('nocam').hidden=false;$('view').hidden=true;$('snap').hidden=true;
+  if(inFrame)$('fullscreen').hidden=false;}
+async function start(){
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return noCamera("Live capture isn't available here; take photos or choose files instead.");
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2160}}});}
+  catch(e){const blocked=e.name==='NotAllowedError'||e.name==='SecurityError';
+    return noCamera(blocked?'Camera access is blocked here. Take photos or choose files instead'+(inFrame?', or open the scanner full screen.':'.')
+                           :"Couldn't start the camera ("+e.name+"). Take photos or choose files instead.");}
+  const v=$('video');v.srcObject=stream;await v.play().catch(()=>{});$('view').hidden=false;$('nocam').hidden=true;$('snap').hidden=false;}
+async function capture(){const v=$('video');if(!stream||v.readyState<2)return;$('snap').disabled=true;
+  try{let blob=null;const track=stream.getVideoTracks()[0];
+    if('ImageCapture' in window){try{blob=await new ImageCapture(track).takePhoto();}catch(e){blob=null;}}
+    if(!blob){const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
+      c.getContext('2d').drawImage(v,0,0);blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.92));}
+    add(blob,'section-'+(shots.length+1)+'.jpg');const f=$('flash');f.classList.remove('on');void f.offsetWidth;f.classList.add('on');
+  }finally{$('snap').disabled=false;}}
+$('snap').onclick=capture;
+for(const id of ['photo','files'])$(id).onchange=()=>{for(const f of $(id).files)add(f,f.name);$(id).value='';};
+for(const r of document.querySelectorAll('[name=mode]'))r.onchange=render;
+$('send').onclick=async()=>{const b=$('send');b.disabled=true;b.setAttribute('aria-busy','true');b.textContent='Uploading…';
+  const fd=new FormData();shots.forEach(s=>fd.append('files',s.blob,s.name));fd.append('store',$('store').value);
+  fd.append('mode',$('one').checked?'one':'separate');
+  try{const r=await fetch('../receipts',{method:'POST',body:fd,headers:{'X-Requested-With':'fetch'}});
+    if(!r.ok)throw new Error(r.status);shots=[];location.reload();}
+  catch(e){b.removeAttribute('aria-busy');b.disabled=false;render();alert("Upload failed; try again.");}};
+window.addEventListener('pagehide',()=>{if(stream)stream.getTracks().forEach(t=>t.stop());});
+render();start();})();
+"""
+
+RECEIPT_STORES = [("", "Work it out from the receipt"), ("aldi", "ALDI"), ("walmart", "Walmart"),
+                  ("costco", "Costco"), ("other", "Somewhere else")]
+
+
+def _receipt_results(svc: PantryService) -> str:
+    busy = svc.jobs.get("scans")
+    status = (f'<div class="card"><button class="small" data-job="scans" aria-busy="true" disabled>'
+              f'Reading receipts…</button> <span class="muted small-note">This page updates when it\'s done '
+              f'(about 20 seconds a receipt).</span></div>') if busy else ""
+    rows = []
+    for r in svc.scan_results():
+        when = r["at"].replace("T", " ")
+        if r["error"]:
+            body = f'<span class="use_soon">{e(r["error"])}</span>'
+        else:
+            body = f'{r["items"]} item{"s" if r["items"] != 1 else ""} added to the pantry'
+            if r["checked_off"]:
+                body += f' · checked off the Shop list: {e(", ".join(r["checked_off"]))}'
+        rows.append(f'<div class="card entry"><span><b>{e(r["title"])}</b> <span class="muted">'
+                    f'{r["parts"]} photo{"s" if r["parts"] != 1 else ""} · {e(when)}</span><br>{body}</span></div>')
+    return status + ("".join(rows) or '<p class="muted">Nothing scanned yet.</p>')
+
+
+def _receipt_page(svc: PantryService) -> str:
+    stores = "".join(f'<option value="{k}">{v}</option>' for k, v in RECEIPT_STORES)
+    return f"""<p style="margin-top:12px"><a href="../pantry">&larr; Pantry</a></p>
+      <h2 style="margin-top:6px">\U0001F9FE Scan receipts</h2>
+      <div class="card scanner">
+        <label class="form" style="margin-bottom:10px">From <select id="store" class="field">{stores}</select></label>
+        <div class="view rview" id="view" hidden><video id="video" playsinline muted></video><div id="flash"></div></div>
+        <p class="muted rhint">Fill the frame with the receipt. Long one? Capture it in sections, top to bottom,
+          with a little overlap; they're read together as one receipt.</p>
+        <div id="nocam"><p id="nocammsg" class="muted" style="margin-top:0">Starting the camera…</p></div>
+        <div class="row" style="margin-top:12px">
+          <button type="button" id="snap" class="primary" hidden>\U0001F4F8 Capture</button>
+          <label class="btn" for="photo">\U0001F4F7 Take a photo</label>
+          <input id="photo" type="file" accept="image/*" capture="environment" hidden>
+          <label class="btn ghost" for="files">\U0001F4C1 Choose files</label>
+          <input id="files" type="file" accept="image/*,application/pdf" multiple hidden>
+          <a id="fullscreen" class="btn ghost" href="scan" target="_top" hidden>Open full screen</a></div>
+        <div id="shots" class="shots"></div>
+        <fieldset id="modebox" class="modes" hidden>
+          <label class="check"><input type="radio" name="mode" id="one" value="one" checked> One long receipt (photos in order, top to bottom)</label>
+          <label class="check"><input type="radio" name="mode" value="separate"> Separate receipts, one per photo or file</label></fieldset>
+        <div style="margin-top:12px"><button type="button" id="send" class="primary" disabled>Read receipt</button></div>
+      </div>
+      <h2>Recent</h2>{_receipt_results(svc)}
+      <p class="muted small-note">Items you bought come off the Shop list automatically.</p>"""
+
+
 # ---- Pantry tab -----------------------------------------------------------------
 
 def _pantry_item(i: PantryItem, today: date) -> str:
@@ -864,8 +969,16 @@ def create_app(svc: PantryService) -> FastAPI:
         cards = "".join(_meal_card(svc, r, status_by_name, today, units) for r in
                         sorted(svc.db.suggestions("pending"), key=lambda r: (r["date"], MEAL_ORDER.get(r["meal_type"], 9))))
         body = f"""<div class="spread"><h2>Meal plan <a class="btn small ghost" href="cookbook" style="vertical-align:middle">\U0001F4D6 Cookbook</a></h2>
-            <div class="row">{_job_button(svc, "plan_week", "\U0001F5D3️ Plan next week", "Planning next week…", "", "")}
-            {_job_button(svc, "suggest", "✨ Suggest meals", "Thinking up meals…", "primary", "")}</div></div>
+            </div>
+          <form method="post" action="run/suggest?next=" class="planbar">
+            <input name="instructions" class="field" maxlength="300" autocomplete="off"
+              placeholder="Anything special this time? e.g. no fish, quick meals, use the chicken"
+              aria-label="One-off instructions for this run">
+            <div class="row">{_job_submit(svc, "plan_week", "\U0001F5D3️ Plan next week", "Planning next week…", "")}
+              {_job_submit(svc, "suggest", "✨ Suggest meals", "Thinking up meals…", "primary")}</div>
+            {"".join(f'<span class="muted small-note">Last {lbl} failed: {e(svc.job_errors[j])}</span>'
+                     for j, lbl in (("plan_week", "plan"), ("suggest", "run"))
+                     if svc.job_errors.get(j) and not svc.jobs.get(j))}</form>
           {await _week(svc, today)}
           <h2 id="ideas">Ideas waiting for you</h2>
           {f'<div class="meals">{cards}</div>' if cards else '<div class="card"><p class="muted">No ideas waiting. Suggest some, or they\'ll arrive at the usual time.</p></div>'}"""
@@ -887,6 +1000,7 @@ def create_app(svc: PantryService) -> FastAPI:
         body = f"""<div class="toolbar"><input id="q" type="search" placeholder="Search the pantry…" aria-label="Search">
             <a class="btn primary" href="items/new">+ Add item</a>
             <a class="btn" href="scan?mode=add">\U0001F4F7 Scan</a>
+            <a class="btn" href="receipts/scan">\U0001F9FE Receipt</a>
             <div class="row">{filters}</div></div>
           <div id="list">{"".join(groups) or '<div class="card"><p class="muted">No purchases yet. They appear as receipts come in.</p></div>'}</div>
           <p id="none" class="muted" hidden>Nothing matches.</p>
@@ -1028,9 +1142,14 @@ def create_app(svc: PantryService) -> FastAPI:
                   "off": "off"}[svc.s.ha_notifications]
         body = f"""{alerts}
           <h2>Receipts</h2><div class="card stack">
-            <form method="post" action="receipts?next=settings" enctype="multipart/form-data" class="row">
-              <input type="file" name="file" accept="image/*,application/pdf" capture="environment" required>
-              <button class="primary">Upload receipt</button></form>
+            <div class="row"><a class="btn primary" href="receipts/scan">\U0001F9FE Scan receipts</a>
+              <span class="muted small-note">Live camera (long receipts in sections), photos or files.</span></div>
+            <form method="post" action="receipts" enctype="multipart/form-data" class="row">
+              <input type="file" name="files" accept="image/*,application/pdf" multiple required>
+              <select name="store" class="field">{"".join(f'<option value="{k}">{v}</option>' for k, v in RECEIPT_STORES)}</select>
+              <select name="mode" class="field"><option value="separate">One receipt per file</option>
+                <option value="one">All files are one receipt</option></select>
+              <button class="primary">Upload</button></form>
             <p class="muted">Photo or PDF of any store receipt. Files dropped in {e(svc.s.receipts_dir)} are read too.</p></div>
           <h2>Email</h2><div class="card stack">{accounts}
             {_job_button(svc, "email", "Check email now", "Checking email…", "small", "settings")}</div>
@@ -1293,22 +1412,44 @@ def create_app(svc: PantryService) -> FastAPI:
             svc.oauth.disconnect(client_id, person)
         return back(request)
 
-    @app.post("/receipts")
-    async def upload(request: Request, file: UploadFile = File(...)):
-        folder = Path(svc.s.receipts_dir)
-        folder.mkdir(parents=True, exist_ok=True)
-        name = f"{int(time.time())}-{Path(file.filename or 'receipt.jpg').name}"
-        (folder / name).write_bytes(await file.read())
-        _background(svc, "scans", svc.ingest_scans)
-        return back(request)
+    @app.get("/receipts/scan", response_class=HTMLResponse)
+    async def receipt_scanner() -> str:
+        return ui.layout("Pantry · Scan receipts", "pantry", _receipt_page(svc), "", RECEIPT_JS, base="../")
 
-    jobs = {"suggest": lambda: svc.suggest_meals(), "plan_week": lambda: svc.plan_week(),
+    @app.post("/receipts")
+    async def upload(request: Request, files: list[UploadFile] = File(...), store: str = Form(""),
+                     mode: str = Form("one")):
+        """Photos/PDFs from the scanner or a file picker: one receipt (a long one in sections)
+        or one receipt per file. `store` is what the person picked, if anything."""
+        store = store if store in {k for k, _ in RECEIPT_STORES} else ""
+        parts = []
+        for f in files[:30]:
+            data = await f.read(25 * 1024 * 1024 + 1)
+            if data and len(data) <= 25 * 1024 * 1024:
+                parts.append((Path(f.filename or "receipt.jpg").name, data))
+        folder = Path(svc.s.receipts_dir)
+        groups = [parts] if mode == "one" else [[p] for p in parts]
+        for g in groups:
+            if g:
+                receipt_scan.save_group(folder, g, store or None)
+        if parts:
+            _background(svc, "scans", svc.ingest_scans)
+        if request.headers.get("X-Requested-With") == "fetch":
+            return JSONResponse({"receipts": len([g for g in groups if g])})
+        return to(request, "receipts/scan")
+
+    jobs = {"suggest": lambda: svc.suggest_meals_for(job_note.get("suggest", "")),
+            "plan_week": lambda: svc.plan_week(job_note.get("plan_week", "")),
             "deals": lambda: svc.refresh_deals(force=True), "email": lambda: svc.ingest_email(),
             "costco": lambda: svc.ingest_costco(), "scans": lambda: svc.ingest_scans()}
+
+    job_note: dict[str, str] = {}  # one-off instructions for the run being started
 
     @app.post("/run/{job}")
     async def run(request: Request, job: str):
         if job in jobs:
+            form = await request.form()
+            job_note[job] = str(form.get("instructions") or "").strip()[:300]
             _background(svc, job, jobs[job])
         return back(request)
 

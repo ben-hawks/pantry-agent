@@ -108,17 +108,25 @@ class Claude:
         )
 
     def extract_receipt_file(self, data: bytes, media_type: str, store_hint: str | None = None) -> ExtractedReceipt:
-        b64 = base64.standard_b64encode(data).decode()
-        block = (
-            {"type": "document", "source": {"type": "base64", "media_type": media_type, "data": b64}}
-            if media_type == "application/pdf"
-            else {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": b64}}
-        )
+        return self.extract_receipt_files([(data, media_type)], store_hint)
+
+    def extract_receipt_files(self, parts: list[tuple[bytes, str]], store_hint: str | None = None) -> ExtractedReceipt:
+        """One receipt from one or more photos/PDFs. Several photos are sections of one long
+        receipt, top to bottom; Claude reads them together, so nothing needs stitching."""
+        blocks = []
+        for data, media_type in parts:
+            b64 = base64.standard_b64encode(data).decode()
+            kind = "document" if media_type == "application/pdf" else "image"
+            blocks.append({"type": kind, "source": {"type": "base64", "media_type": media_type, "data": b64}})
         hint = f" Expected store: {store_hint}." if store_hint else ""
+        many = (f" These {len(parts)} photos are consecutive sections of ONE long receipt, top to bottom. "
+                "Neighbouring photos usually overlap by a few lines: list each line once, and take the date, "
+                "order number and total from wherever they appear.") if len(parts) > 1 else ""
         return self._parse(
             model=self.extraction_model, system=EXTRACT_SYSTEM, schema=ExtractedReceipt, effort="medium",
-            content=[block, {"type": "text", "text": "Extract this grocery receipt. Store receipts abbreviate "
-                                                     "heavily (e.g. 'KS ORG EGGS'); keep raw_name as printed." + hint}],
+            content=blocks + [{"type": "text", "text": "Extract this grocery receipt. Store receipts abbreviate "
+                                                       "heavily (e.g. 'KS ORG EGGS'); keep raw_name as printed."
+                                                       + many + hint}],
         )
 
     # ---- catalog ----------------------------------------------------------------
@@ -173,8 +181,9 @@ class Claude:
                            content=[{"type": "text", "text": text}], timeout=300)
 
     def week_groceries(self, *, pantry: str, preferences: str, meals: str, on_list: str,
-                       on_sale: str = "") -> ShoppingAdvice:
+                       on_sale: str = "", instructions: str = "") -> ShoppingAdvice:
         text = (f"<pantry>\n{pantry}\n</pantry>\n\n<preferences>\n{preferences}\n</preferences>\n\n"
+                + (f"<this_week_they_asked>\n{instructions}\n</this_week_they_asked>\n\n" if instructions else "")
                 + (f"<on_sale_this_week>\n{on_sale}\n</on_sale_this_week>\n\n" if on_sale else "") +
                 f"<meals_next_week>\n{meals or '(none)'}\n</meals_next_week>\n\n"
                 f"<already_on_the_list>\n{on_list or '(nothing)'}\n</already_on_the_list>")

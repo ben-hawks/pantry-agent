@@ -327,7 +327,7 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
             recipes = {}
         out = []
         for entry in sorted((e for e in await svc.beacon.meal_plan() if e.get("date") in dates),
-                            key=lambda e: (e.get("date"), e.get("meal_type", ""))):
+                            key=lambda e: (e.get("date"), {"Breakfast": 0, "Lunch": 1, "Dinner": 2}.get(e.get("meal_type"), 3))):
             sid = ours.get(entry.get("id"))
             meal = {"date": entry.get("date"), "meal_type": entry.get("meal_type"), "name": entry.get("name"),
                     "notes": entry.get("notes") or "", "suggestion_id": sid}
@@ -345,9 +345,9 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
                           "groceries. Ideas then show in list_meal_ideas for the household to answer (accepting "
                           "one puts its missing ingredients on the Shop list); suggested groceries are in "
                           "get_cart_list under `suggested` until answered with answer_grocery_suggestions. "
-                          "Takes a minute or two.")
-    async def plan_next_week() -> dict[str, Any]:
-        return await svc.run_locked("plan_week", svc.plan_week)
+                          "`instructions` are one-off wishes for this run ('no fish', 'quick meals'). Takes a minute or two.")
+    async def plan_next_week(instructions: str = "") -> dict[str, Any]:
+        return await svc.run_locked("plan_week", lambda: svc.plan_week(instructions))
 
     @mcp.tool(description="Accept or decline suggested groceries (ids from get_cart_list's `suggested`). "
                           "Accepted ones go on this week's cart list. Ask your person first.")
@@ -355,9 +355,10 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
         return ([svc.answer_grocery_suggestion(i, True) for i in accept or []]
                 + [svc.answer_grocery_suggestion(i, False) for i in decline or []])
 
-    @mcp.tool(description="Generate new meal ideas now for open slots in the next few days.")
-    async def request_meal_ideas() -> str:
-        ids = await svc.run_locked("suggest", svc.suggest_meals)
+    @mcp.tool(description="Generate new meal ideas now for open slots in the next few days. `instructions` are "
+                          "one-off wishes for this run only, e.g. 'something light', 'use the salmon'.")
+    async def request_meal_ideas(instructions: str = "") -> str:
+        ids = await svc.run_locked("suggest", lambda: svc.suggest_meals_for(instructions))
         return f"created {len(ids)} idea(s)" if ids else "no open meal slots to fill"
 
     @mcp.tool(description="Add something to the pantry that didn't come on a receipt (farm stand, garden, gift). "

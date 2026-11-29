@@ -140,6 +140,20 @@ body.dragging-meal,body.dragging-meal *{cursor:grabbing!important}
 .item.shop.added .name,.item.shop.skipped .name{text-decoration:line-through;opacity:.6}
 .item.shop.not_found .name{opacity:.75}
 .chip .amt{font-weight:600;opacity:.8}
+.scanner .rview{aspect-ratio:3/4;max-height:70vh}
+.rhint{margin:8px 0 0;font-size:13px}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none}
+#flash.on{animation:flash .35s ease-out}@keyframes flash{from{opacity:.8}to{opacity:0}}
+.shots{display:flex;gap:8px;overflow-x:auto;margin-top:12px;padding-bottom:4px}
+.shot{position:relative;flex:0 0 auto;width:72px;height:96px;border-radius:10px;overflow:hidden;border:1px solid var(--line);
+  background:var(--card2);display:flex;align-items:center;justify-content:center;font-size:11px;text-align:center}
+.shot img{width:100%;height:100%;object-fit:cover}
+.shot .n{position:absolute;left:4px;top:4px;background:var(--accent);color:#fff;border-radius:8px;padding:0 6px;font-size:12px}
+.shot .x{position:absolute;right:3px;top:3px;width:22px;height:22px;min-width:0;min-height:0;padding:0;border-radius:50%;
+  font-size:14px;line-height:1;background:rgba(0,0,0,.55);color:#fff;border:0;display:flex;align-items:center;justify-content:center}
+fieldset.modes{border:0;padding:0;margin:12px 0 0;display:grid;gap:6px}
+.planbar{display:grid;gap:8px;margin:4px 0 12px}
+.planbar .row{justify-content:flex-end}
 .decide{display:grid;grid-template-columns:1.5fr 1fr 1.3fr;gap:8px;margin-top:12px}
 .decide button{width:100%;justify-content:center;white-space:nowrap}
 .field{font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg)}

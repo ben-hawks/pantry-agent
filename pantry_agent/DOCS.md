@@ -108,6 +108,16 @@ Your Claude can also look up and fix pantry details in chat. `get_pantry` shows 
 
 **Units and quantities.** Each item can have an optional **unit** (Edit page, "+ Add item", or your Claude). When you add something and leave the unit blank, Claude suggests one ("lb" for ground beef, "breasts" for chicken breasts); new items from receipts get one only when it matches how the receipt counts them ("lb" for weighed items). Its quantity then counts in that unit, e.g. "4 lb" of chicken breasts instead of 4 packs, on the pantry list, the Shop list and the Claude in Chrome prompt. For an item counted in pounds, weighed receipt lines count their weight. On an item's Edit page you can type how many are left, or use − / +.
 
+## Scanning receipts
+
+**🧾 Receipt** (Pantry tab, or Settings → Receipts) opens the receipt scanner.
+- **From:** pick the store (ALDI, Walmart, Costco, elsewhere), or let Claude work it out.
+- **📸 Capture** takes a photo from the live camera. For a long receipt, capture it in sections, top to bottom, with a little overlap. The sections are sent together and read as **one** receipt, so nothing needs stitching.
+- **Take a photo** and **Choose files** (several at once, photos or PDFs) work too. With more than one, choose "one long receipt" or "separate receipts".
+- Big photos are shrunk and straightened before reading. Results show under **Recent**: how many items went into the pantry, or why a receipt couldn't be read.
+
+**The Shop list checks itself off:** when any receipt comes in (scanned, emailed or from Costco), or you add or scan something by hand, matching Shop list items are marked bought and taken off the list. Receipts dated before an item went on the list don't count, so an old emailed receipt can't clear this week's list.
+
 ## Barcode scanning
 
 Tap **📷 Scan** on the Pantry or Shop tab, then choose a mode:
@@ -144,6 +154,8 @@ Each item shows the name from your last receipt, e.g. "Friendly Farms 2% Milk", 
 - **Plan next week** builds meals and grocery suggestions around what's on sale.
 - **💰 Check deals** re-reads the ads now. Your Claude can ask with `get_deals` ("is chicken on sale anywhere?").
 - The ads come from Flipp, the flyer service these stores publish through. It has no official API, so if it changes, deals stop and everything else carries on. Walmart's everyday prices aren't checked, only its weekly flyer.
+
+**One-off wishes.** Above the Plan next week and Suggest meals buttons there's a box for this run only: "no fish", "quick weeknight meals", "use up the chicken". It's not saved; for lasting preferences use `household_notes`. Your Claude can pass the same with `instructions`.
 
 **Planning next week.** **🗓️ Plan next week** (Meals or Shop tab, or ask your Claude) has Claude suggest a meal for every open slot next Monday to Sunday, and a few extra groceries (staples, breakfast basics, regular buys).
 - Accepting a meal puts its missing ingredients on the Shop list straight away.

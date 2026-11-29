@@ -37,6 +37,7 @@ class PantryService:
         self.grocy = GrocyClient(settings.grocy.url, settings.grocy.api_key) if settings.grocy.enabled else None
         self._lock = asyncio.Lock()  # one ingest/plan job at a time
         self.jobs: dict[str, str] = {}  # name -> 'waiting' | 'running', for the panel's busy buttons
+        self.last_checked_off: list[str] = []  # Shop list items the latest receipt checked off
         self.job_errors: dict[str, str] = {}  # name -> why the last run failed
         self.oauth = None  # set when the MCP connector runs (see __main__.serve_mcp)
         self._costco = None  # CostcoClient, created on first use
@@ -71,6 +72,9 @@ class PantryService:
                 if p.raw_name in unknown:
                     ids[p.raw_name] = self.db.upsert_product(store, p)
         self.db.save_receipt(source, external_id, receipt, ids)
+        self.last_checked_off = self.check_off_list(
+            set(ids.values()), raw_names=set(raw), store=store,
+            purchased_at=receipt.purchased_at or self.now().date().isoformat())
         is_new = not prev_lines
         if self.grocy and is_new:
             await self._mirror_to_grocy(receipt, ids)
@@ -180,19 +184,85 @@ class PantryService:
                                            f"{datetime.now().strftime('%b %d %H:%M')}")
         return added
 
+    def check_off_list(self, product_ids: set[int], *, raw_names: set[str] = frozenset(), store: str = "",
+                       purchased_at: str | None = None) -> list[str]:
+        """Things just bought come off the Shop list. Matches by pantry item, by name, or by the
+        search term taken from an earlier receipt. A receipt dated more than a day before an item
+        went on the list doesn't count (old email receipts mustn't clear this week's list)."""
+        if not product_ids and not raw_names:
+            return []
+        names = {self.db.product(p)["name"].lower() for p in product_ids if self.db.product(p)}
+        raws = {r.lower() for r in raw_names}
+        bought_day = (purchased_at or self.now().date().isoformat())[:10]
+        label = self.STORE_LABEL.get(store, store.title() if store else "")
+        done = []
+        for r in self.db.shopping_items():
+            if r["status"] not in ("needed", "added", "not_found", "suggested"):
+                continue
+            listed = (datetime.fromisoformat(r["created_at"]).date() - timedelta(days=1)).isoformat()
+            if bought_day < listed:
+                continue
+            if (r["product_id"] in product_ids or r["name"].lower() in names
+                    or (r["search_term"] or "").lower() in raws):
+                note = f"bought{' at ' + label if label else ''} {_day(bought_day)}"
+                self.db.update_shopping_item(r["id"], status="bought", note=note,
+                                             archived_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                done.append(r["name"])
+        if done:
+            log.info("checked off the Shop list: %s", ", ".join(done))
+        return done
+
     async def ingest_scans(self) -> int:
+        """Read receipts waiting in the receipts folder: the panel's receipt folders (one or more
+        photos each, maybe with the store picked) and loose files dropped in by hand."""
+        folder = Path(self.s.receipts_dir)
         added = 0
-        for path in receipt_scan.pending_files(Path(self.s.receipts_dir)):
-            data = path.read_bytes()
+        work = [(g, receipt_scan.group_parts(g), receipt_scan.group_meta(g).get("store"))
+                for g in receipt_scan.pending_groups(folder)]
+        work += [(p, [p], None) for p in receipt_scan.pending_files(folder)]
+        for path, parts, store in work:
+            if not path.exists():  # another run already took it
+                continue
+            label = self.STORE_LABEL.get(store, "") if store else ""
             try:
-                receipt = await asyncio.to_thread(self.claude.extract_receipt_file, data,
-                                                  receipt_scan.media_type(path))
-                added += await self.store_receipt("scan", receipt, fallback_id=receipt_scan.content_id(data)) or 0
+                if not parts:
+                    raise ValueError("no photos in it")
+                raw = [p.read_bytes() for p in parts]
+                ready = [receipt_scan.prepare(b, receipt_scan.media_type(p)) for b, p in zip(raw, parts)]
+                receipt = await asyncio.to_thread(self.claude.extract_receipt_files, ready, label or None)
+                if store and store != "other":
+                    receipt.store = store  # the person said where it's from
+                self.last_checked_off = []
+                n = await self.store_receipt("scan", receipt,
+                                             fallback_id=receipt_scan.content_id(b"".join(raw))) or 0
+                added += n
+                where = self.STORE_LABEL.get(receipt.store, "Other store")
+                self._scan_result(f"{where} receipt" + (f", {receipt.purchased_at}" if receipt.purchased_at else ""),
+                                  items=n, parts=len(parts), checked_off=self.last_checked_off,
+                                  error="" if n else "no grocery items found (or already added)")
                 receipt_scan.archive(path, ok=True)
-            except Exception:
+            except Exception as err:
                 log.exception("failed to read receipt %s", path.name)
+                self._scan_result(f"{label or 'Receipt'} ({len(parts)} photo{'s' if len(parts) != 1 else ''})",
+                                  items=0, parts=len(parts), checked_off=[], error=f"couldn't read it: {err}"[:200])
                 receipt_scan.archive(path, ok=False)
         return added
+
+    def _scan_result(self, title: str, *, items: int, parts: int, checked_off: list[str], error: str) -> None:
+        """Recent scan outcomes for the receipt scanner page."""
+        try:
+            recent = json.loads(self.db.get_state("scan_results") or "[]")
+        except ValueError:
+            recent = []
+        recent.insert(0, {"at": self.now().isoformat(timespec="minutes"), "title": title, "items": items,
+                          "parts": parts, "checked_off": checked_off, "error": error})
+        self.db.set_state("scan_results", json.dumps(recent[:8]))
+
+    def scan_results(self) -> list[dict]:
+        try:
+            return json.loads(self.db.get_state("scan_results") or "[]")
+        except ValueError:
+            return []
 
     # ---- pantry -------------------------------------------------------------
 
@@ -380,7 +450,17 @@ class PantryService:
         monday = today + timedelta(days=7 - today.weekday())
         return [(monday + timedelta(days=d)).isoformat() for d in range(7)]
 
-    async def plan_week(self) -> dict:
+    @staticmethod
+    def _asked(instructions: str) -> str:
+        """One-off instructions for this run only, as a line for Claude."""
+        text = " ".join((instructions or "").split())[:300]
+        return f"\n\nFor this run only, the household asked: {text}" if text else ""
+
+    async def suggest_meals_for(self, instructions: str = "") -> list[int]:
+        """Suggest meals with one-off instructions ("no fish", "quick meals this week")."""
+        return await self.suggest_meals(note=self._asked(instructions).strip())
+
+    async def plan_week(self, instructions: str = "") -> dict:
         """Meal ideas for every open slot next week, plus suggested groceries for the Shop list.
         Accepting a meal puts its missing ingredients on the list; suggested groceries wait for
         a yes on the Shop tab (or from someone's Claude)."""
@@ -399,7 +479,8 @@ class PantryService:
             dates=dates, limit=7 * len(self.s.meal_types), notify_each=False,
             note=(f"Today is {today.isoformat()}; these meals are for next week. Only count pantry items that "
                   "will still be good on the meal's date. Vary the week: different proteins and cuisines, "
-                  "and reuse ingredients across meals where it helps use up a pack." + sale_note))
+                  "and reuse ingredients across meals where it helps use up a pack." + sale_note
+                  + self._asked(instructions)))
         await self.refresh_shopping_list()
         meals, meal_needs = [], set()
         for r in self.db.query("SELECT id FROM meal_suggestions WHERE status IN ('pending', 'accepted') "
@@ -412,7 +493,8 @@ class PantryService:
         advice = await asyncio.to_thread(
             self.claude.week_groceries, pantry=self.pantry_for_planning(items),
             preferences=preferences.preference_summary(self.db, items), meals="\n".join(meals),
-            on_list="\n".join(f"- {r['name']}" for r in on_list), on_sale=on_sale)
+            on_list="\n".join(f"- {r['name']}" for r in on_list), on_sale=on_sale,
+            instructions=" ".join((instructions or "").split())[:300])
         have = {r["name"].lower() for r in on_list} | meal_needs  # meal needs come with the meal
         suggested = 0
         for s in advice.suggestions[:12]:
@@ -668,6 +750,8 @@ class PantryService:
                                        is_food=bool(row["is_food"]))
         if unit is not None and unit.strip():
             self.db.set_unit(pid, unit)
+        self.check_off_list({pid}, store=store if store in self.STORES else "",
+                            purchased_at=purchased_at or self.now().date().isoformat())
         self.db.add_manual_purchase(pid, max(quantity, 0.01), store or "other",
                                     purchased_at or self.now().date().isoformat(), name)
         await self.publish_sensors()

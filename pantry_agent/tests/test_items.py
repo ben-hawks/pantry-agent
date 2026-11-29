@@ -141,7 +141,7 @@ async def test_job_buttons_show_progress_and_failures(svc):  # noqa: F811
     import asyncio
     gate = asyncio.Event()
 
-    async def slow():
+    async def slow(**kw):
         await gate.wait()
         raise RuntimeError("Claude is busy")
     svc.suggest_meals = slow
