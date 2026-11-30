@@ -100,7 +100,16 @@ Each meal idea lists the pantry items it **uses up entirely** (the pack of groun
 - **Didn't make it:** nothing changes; the ingredients stay available for future ideas.
 - **No answer:** after `assume_meal_made_after_hours` (default 24) it's assumed made. Set 0 to change the pantry only on an explicit answer.
 
-You can also answer in the Pantry panel's **How were these?** list, or through Claude: the connector's `meals_to_confirm` and `report_meal` tools let your Duet ask about it in chat.
+**Made it / Didn't** buttons show wherever a meal is due:
+- a **Did you make these?** card on the Meals tab (today's meals from 5 pm);
+- the meal's recipe page;
+- the History tab, which lists tonight's meals too.
+
+You can change an answer any time, including one Pantry Agent assumed, and the pantry follows: switching to "Didn't" puts back what the meal had taken off. **Undo** sets a meal back to unanswered.
+
+**Fixing history.** On the History tab, tap a receipt's date to open it. You can change its store or date, point any line at the right pantry item (or type a new one) and fix quantities, remove a line, or delete the receipt. A corrected line is remembered for that store, so future receipts map right. Each item's page lists its corrections ("marked used up", "set to 2 left") with **Undo**, and links each purchase to its receipt.
+
+You can also answer through Claude: the connector's `meals_to_confirm` and `report_meal` tools let your Duet ask about it in chat.
 
 To add something that didn't come on a receipt (farm stand eggs, garden tomatoes, a gift), use **+ Add item** on the Pantry tab, or tell your Claude: the connector's `add_pantry_item` tool does the same. Leave storage and shelf life blank and they're filled in the way receipt items are.
 

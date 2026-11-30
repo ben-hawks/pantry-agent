@@ -110,10 +110,26 @@ def _made_badge(r, today: date) -> str:
     return '<span class="made use_soon">not confirmed</span>'
 
 
-def _made_buttons(sid: int) -> str:
-    return (f'<form method="post" action="meals/{sid}/made?next=history" class="row">'
-            '<button name="made" value="1" class="primary small">Made it</button>'
-            '<button name="made" value="0" class="small">Didn\'t</button></form>')
+def _made_buttons(r, nxt: str = "history", prefix: str = "") -> str:
+    """Made it / Didn't, showing the current answer; answers can be changed or undone."""
+    sid, made = r["id"], r["made"]
+    act = f'{prefix}meals/{sid}/made?next={nxt}'
+    yes = "primary" if made in (None, 1) else "ghost"
+    no = "on" if made == 0 else "ghost"
+    undo = (f'<button formaction="{prefix}meals/{sid}/reset?next={nxt}" class="small ghost" '
+            f'title="Back to not answered; undoes what it did to the pantry">Undo</button>') if made is not None else ""
+    return (f'<form method="post" action="{act}" class="row made-q">'
+            f'<button name="made" value="1" class="small {yes}{" on" if made == 1 else ""}"'
+            f'{" aria-pressed=\"true\"" if made == 1 else ""}>{"✓ Made it" if made == 1 else "Made it"}</button>'
+            f'<button name="made" value="0" class="small {no}"{" aria-pressed=\"true\"" if made == 0 else ""}>'
+            f'{"✗ Didn\'t" if made == 0 else "Didn\'t"}</button>{undo}</form>')
+
+
+def _confirm_cards(svc: PantryService, rows, today: date, nxt: str) -> str:
+    return "".join(
+        f"""<div class="card entry"><span>{MEAL_ICON.get(r["meal_type"], "")} <b><a href="recipes/{r['id']}">{e(r['name'])}</a></b>
+          <span class="muted">{e(ui.friendly_date(r['date'], today))} · {e(r['meal_type'])}</span></span>{_made_buttons(r, nxt)}</div>"""
+        for r in rows)
 
 
 # ---- Meals tab ------------------------------------------------------------------
@@ -674,6 +690,64 @@ def _new_item_page(svc: PantryService, error: str = "") -> str:
     return ui.layout("Pantry · Add item", "pantry", body, base="../")
 
 
+def _receipt_detail(svc: PantryService, rid: int, note: str = "") -> str | None:
+    r = svc.db.receipt(rid)
+    if r is None:
+        return None
+    today = date.today()
+    names = "".join(f'<option value="{e(n)}">' for n in svc.db.product_names())
+    stores = "".join(f'<option value="{k}"{" selected" if k == r["store"] else ""}>{v}</option>'
+                     for k, v in (("aldi", "ALDI"), ("walmart", "Walmart"), ("costco", "Costco"), ("other", "Other")))
+    lines = []
+    for ln in svc.db.receipt_lines(rid):
+        price = f" · ${ln['total_price']:.2f}" if ln["total_price"] else ""
+        weight = f" · {ln['weight_lb']:g} lb" if ln["weight_lb"] else ""
+        lines.append(
+            f"""<div class="card rline"><div class="muted small-note">{e(ln['raw_name'])}{price}{weight}</div>
+              <form method="post" action="{rid}/lines/{ln['id']}" class="row">
+                <input name="product" list="pantrynames" class="field" value="{e(ln['product'] or '')}"
+                  placeholder="Which pantry item?" aria-label="Pantry item" style="flex:1;min-width:0">
+                <input name="quantity" type="number" min="0.01" step="any" class="field qty" value="{_qty(ln['quantity'])}"
+                  aria-label="Quantity">{f'<span class="muted">{e(ln["unit"])}</span>' if ln["unit"] else ""}
+                <button class="small">Save</button></form>
+              <form method="post" action="{rid}/lines/{ln['id']}/delete"><button class="small ghost">Remove line</button></form></div>""")
+    source = r["source"].replace("email:", "email · ").replace("_api", "").replace("scan", "scanned")
+    return f"""<p style="margin-top:12px"><a href="../history">&larr; History</a></p>
+      {f'<div class="card" style="border-color:var(--bad)">{e(note)}</div>' if note else ""}
+      <h2 style="margin-top:6px">{_store_chip(r['store'])} Receipt, {e(ui.friendly_date(r['purchased_at'], today))}</h2>
+      <p class="muted">{e(source)}{f" · ${r['total']:.2f}" if r["total"] else ""}{f" · order {e(r['external_id'])}" if not r['external_id'].startswith(('scan-', 'manual-')) else ""}</p>
+      <form method="post" action="{rid}" class="card row">
+        <label>Store <select name="store" class="field">{stores}</select></label>
+        <label>Date <input type="date" name="purchased_at" class="field" value="{e(r['purchased_at'])}" max="{today.isoformat()}"></label>
+        <button class="small">Save</button></form>
+      <h3>Items</h3>
+      <p class="muted small-note">Point a line at the right pantry item (or type a new one) and it's remembered for
+        this store's future receipts.</p>
+      <div class="list">{"".join(lines) or '<p class="muted">No lines.</p>'}</div>
+      <datalist id="pantrynames">{names}</datalist>
+      <form method="post" action="{rid}/delete" style="margin-top:16px"
+        onsubmit="return confirm('Delete this whole receipt? Its items come out of the pantry history.')">
+        <button class="ghost">Delete this receipt</button></form>"""
+
+
+CORRECTION_LABEL = {"used_up": "Marked used up", "tossed": "Marked tossed", "still_have": "Marked still have"}
+
+
+def _corrections(svc: PantryService, pid: int, unit: str = "") -> str:
+    rows = svc.db.product_corrections(pid)[:12]
+    if not rows:
+        return ""
+    today = date.today()
+    items = "".join(
+        f"""<div class="card entry"><span><b>{e(ui.friendly_date(c['at'], today))}</b>
+          <span class="muted">{e(CORRECTION_LABEL.get(c['kind']) or f"Set to {_amount(c['quantity'], unit)} left")}
+          {f" · {e(c['note'])}" if c.get('note') else ""}</span></span>
+          <form method="post" action="{pid}/corrections/{c['table']}/{c['id']}/delete">
+          <button class="small ghost" title="Undo this correction">Undo</button></form></div>"""
+        for c in rows)
+    return f'<h2>Corrections</h2><p class="muted small-note">Undo one that was a mistake; the estimate recalculates.</p><div class="list">{items}</div>'
+
+
 def _edit_item_page(svc: PantryService, pid: int) -> str | None:
     p = svc.db.product(pid)
     if p is None:
@@ -698,7 +772,7 @@ def _edit_item_page(svc: PantryService, pid: int) -> str | None:
     history = "".join(
         f"""<div class="card entry"><span><b>{e(ui.friendly_date(h['purchased_at'], today))}</b>
           <span class="muted">{_qty(h['quantity'])} · {e(h['store'].title())} · {e(h['raw_name'])}
-          {" · added by hand" if h['source'] == 'manual' else ""}</span></span>"""
+          {" · added by hand" if h['source'] == 'manual' else f' · <a href="../receipts/{h["receipt_id"]}">receipt</a>'}</span></span>"""
         + (f'<form method="post" action="{pid}/purchases/{h["item_id"]}/delete"><button class="small ghost">Remove</button></form>'
            if h["source"] == "manual" else "") + "</div>"
         for h in svc.db.product_purchases(pid))
@@ -717,7 +791,8 @@ def _edit_item_page(svc: PantryService, pid: int) -> str | None:
           It's food <span class="muted">(non-food items stay out of the pantry list and meal ideas)</span></label>
         <div><button class="primary">Save</button></div>
       </form>
-      <h2>Purchases</h2><div class="list">{history or '<p class="muted">None.</p>'}</div>"""
+      <h2>Purchases</h2><div class="list">{history or '<p class="muted">None.</p>'}</div>
+      {_corrections(svc, pid, p['unit'] or '')}"""
     return ui.layout(f"Pantry · {p['name']}", "pantry", body, base="../")
 
 
@@ -904,6 +979,9 @@ def _recipe_page(svc: PantryService, sid: int) -> str | None:
     skipped = row["status"] == "expired" and row["decided_at"]  # skipped by someone, not just out of date
     on_plan = {"accepted": "\U0001F4C5 On the Beacon plan", "pending": "\U0001F914 Waiting for a decision",
                "rejected": "Not for us", "expired": "Skipped" if skipped else "Expired"}.get(row["status"], row["status"])
+    made_q = ""
+    if row["status"] == "accepted" and idea.date <= today.isoformat():
+        made_q = f'<div class="noprint" style="margin-top:12px"><b>Did you make it?</b> {_made_buttons(row, "recipe", "../")}</div>'
     decide = ""
     if row["status"] == "pending":  # reviewing an idea: decide right here
         decide = (f'<div class="decide noprint">'
@@ -932,7 +1010,7 @@ def _recipe_page(svc: PantryService, sid: int) -> str | None:
       <div class="hero"><div class="when">{MEAL_ICON.get(idea.meal_type, "")} {e(ui.friendly_date(idea.date, today))} · {e(idea.meal_type)}</div>
       <h1>{e(idea.name)}</h1>
       <div class="row muted">{" · ".join(e(b) for b in badges)} · {e(on_plan)}</div>
-      {decide}
+      {decide}{made_q}
       <p style="margin-top:10px">{e(idea.description)}</p>
       <div class="row noprint" style="margin-top:10px"><button id="cook" class="primary">\U0001F373 Cook mode</button>
         <button type="button" onclick="print()" class="ghost">Print</button>
@@ -968,7 +1046,13 @@ def create_app(svc: PantryService) -> FastAPI:
         units = {i.name.lower(): i.unit for i in items if i.unit}
         cards = "".join(_meal_card(svc, r, status_by_name, today, units) for r in
                         sorted(svc.db.suggestions("pending"), key=lambda r: (r["date"], MEAL_ORDER.get(r["meal_type"], 9))))
-        body = f"""<div class="spread"><h2>Meal plan <a class="btn small ghost" href="cookbook" style="vertical-align:middle">\U0001F4D6 Cookbook</a></h2>
+        # Meals waiting for "did you make it?": earlier days, plus today's after 5pm.
+        now = datetime.now()
+        waiting = [r for r in svc.db.meals_awaiting_outcome(before="", through=today.isoformat())
+                   if r["date"] < today.isoformat() or now.hour >= 17][:6]
+        ask = (f'<h2 id="confirm">Did you make these?</h2><div class="list">{_confirm_cards(svc, waiting, today, "")}</div>'
+               if waiting else "")
+        body = ask + f"""<div class="spread"><h2>Meal plan <a class="btn small ghost" href="cookbook" style="vertical-align:middle">\U0001F4D6 Cookbook</a></h2>
             </div>
           <form method="post" action="run/suggest?next=" class="planbar">
             <input name="instructions" class="field" maxlength="300" autocomplete="off"
@@ -1092,26 +1176,26 @@ def create_app(svc: PantryService) -> FastAPI:
     @app.get("/history", response_class=HTMLResponse)
     async def history_tab() -> str:
         today = date.today()
-        confirm = svc.db.meals_awaiting_outcome(before=today.isoformat())
-        confirm_html = "".join(
-            f"""<div class="card entry"><span>{MEAL_ICON.get(r["meal_type"], "")} <b><a href="recipes/{r['id']}">{e(r['name'])}</a></b>
-              <span class="muted">{e(ui.friendly_date(r['date'], today))} · {e(r['meal_type'])}</span></span>{_made_buttons(r['id'])}</div>"""
-            for r in confirm)
-        recent = svc.db.query("SELECT * FROM meal_suggestions WHERE status = 'accepted' ORDER BY date DESC LIMIT 20")
+        confirm = svc.db.meals_awaiting_outcome(before="", through=today.isoformat())
+        confirm_html = _confirm_cards(svc, confirm, today, "history")
+        recent = svc.db.query("SELECT * FROM meal_suggestions WHERE status = 'accepted' AND date <= ? "
+                              "AND made IS NOT NULL ORDER BY date DESC LIMIT 30", (today.isoformat(),))
         meals = "".join(
-            f"""<div class="card entry"><span>{MEAL_ICON.get(r["meal_type"], "")} <b><a href="recipes/{r['id']}">{e(r['name'])}</a></b>
+            f"""<div class="card entry past-meal"><span>{MEAL_ICON.get(r["meal_type"], "")} <b><a href="recipes/{r['id']}">{e(r['name'])}</a></b>
               <span class="muted">{e(ui.friendly_date(r['date'], today))}</span><br>{_made_badge(r, today)}</span>
-              {ui.stars(r['id'], r['rating'], 'history')}</div>""" for r in recent)
-        receipts = svc.db.query("SELECT r.store, r.purchased_at, r.source, COUNT(i.id) AS n, r.total FROM receipts r "
+              <span class="stack">{_made_buttons(r, "history")}{ui.stars(r['id'], r['rating'], 'history') if r['made'] == 1 else ""}</span></div>"""
+            for r in recent)
+        receipts = svc.db.query("SELECT r.id, r.store, r.purchased_at, r.source, COUNT(i.id) AS n, r.total FROM receipts r "
                                 "LEFT JOIN purchase_items i ON i.receipt_id = r.id GROUP BY r.id "
-                                "ORDER BY r.purchased_at DESC LIMIT 12")
+                                "ORDER BY r.purchased_at DESC LIMIT 30")
         rec = "".join(
-            f"""<div class="card entry"><span>{_store_chip(r['store'])} <b>{e(ui.friendly_date(r['purchased_at'], today))}</b>
+            f"""<div class="card entry"><span>{_store_chip(r['store'])} <b><a href="receipts/{r['id']}">{e(ui.friendly_date(r['purchased_at'], today))}</a></b>
               <span class="muted">{r['n']} item{'s' if r['n'] != 1 else ''}{f" · ${r['total']:.2f}" if r['total'] else ""}</span></span>
               <span class="muted">{e(r['source'].replace('email:', 'email · ').replace('_api', '').replace('scan', 'scanned'))}</span></div>"""
             for r in receipts)
         body = ((f'<h2 id="confirm">Did you make these?</h2><div class="list">{confirm_html}</div>' if confirm_html else "")
-                + f'<h2>Recent meals</h2><div class="list">{meals or "<p class=muted>Accepted meals show up here.</p>"}</div>'
+                + f'<h2>Recent meals</h2><p class="muted small-note">Change an answer any time; the pantry follows.</p>'
+                  f'<div class="list">{meals or "<p class=muted>Meals you\'ve answered show up here.</p>"}</div>'
                 + f'<h2>Recent receipts</h2><div class="list">{rec or "<p class=muted>None yet.</p>"}</div>')
         return ui.layout("Pantry · History", "history", body, _summary(svc, svc.pantry(), today))
 
@@ -1330,6 +1414,15 @@ def create_app(svc: PantryService) -> FastAPI:
     @app.post("/meals/{sid}/made")
     async def meal_made(request: Request, sid: int, made: int = Form(...)):
         await svc.report_meal(sid, bool(made), by="panel")
+        if request.query_params.get("next") == "recipe":
+            return to(request, f"recipes/{sid}")
+        return back(request)
+
+    @app.post("/meals/{sid}/reset")
+    async def meal_reset(request: Request, sid: int):
+        await svc.reset_meal(sid)
+        if request.query_params.get("next") == "recipe":
+            return to(request, f"recipes/{sid}")
         return back(request)
 
     @app.post("/products/{pid}/adjust")
@@ -1382,6 +1475,12 @@ def create_app(svc: PantryService) -> FastAPI:
         await svc.publish_sensors()
         return to(request, f"items/{target}")
 
+    @app.post("/items/{pid}/corrections/{table}/{cid}/delete")
+    async def undo_correction(request: Request, pid: int, table: str, cid: int):
+        svc.db.delete_correction(table, cid, pid)
+        await svc.publish_sensors()
+        return to(request, f"items/{pid}")
+
     @app.post("/items/{pid}/purchases/{item_id}/delete")
     async def delete_purchase(request: Request, pid: int, item_id: int):
         svc.db.delete_manual_purchase(item_id)
@@ -1415,6 +1514,45 @@ def create_app(svc: PantryService) -> FastAPI:
     @app.get("/receipts/scan", response_class=HTMLResponse)
     async def receipt_scanner() -> str:
         return ui.layout("Pantry · Scan receipts", "pantry", _receipt_page(svc), "", RECEIPT_JS, base="../")
+
+    @app.get("/receipts/{rid}", response_class=HTMLResponse)
+    async def receipt_page(rid: int, err: str = ""):
+        page = _receipt_detail(svc, rid, err[:300])
+        if page is None:
+            return HTMLResponse(ui.bare_page("Not found", "<p>No such receipt.</p>"), 404)
+        return HTMLResponse(ui.layout("Pantry · Receipt", "history", page, base="../"))
+
+    @app.post("/receipts/{rid}")
+    async def receipt_save(request: Request, rid: int, store: str = Form(...), purchased_at: str = Form(...)):
+        try:
+            await svc.edit_receipt(rid, store=store, purchased_at=purchased_at)
+        except ValueError as err:
+            return to(request, f"receipts/{rid}?err={quote(str(err))}")
+        return to(request, f"receipts/{rid}")
+
+    @app.post("/receipts/{rid}/lines/{item_id}")
+    async def receipt_line_save(request: Request, rid: int, item_id: int, product: str = Form(""),
+                                quantity: str = Form("")):
+        try:
+            qty = float(quantity) if quantity.strip() else None
+            await svc.fix_receipt_line(item_id, product=product, quantity=qty)
+        except ValueError as err:
+            return to(request, f"receipts/{rid}?err={quote(str(err))}")
+        return to(request, f"receipts/{rid}")
+
+    @app.post("/receipts/{rid}/lines/{item_id}/delete")
+    async def receipt_line_delete(request: Request, rid: int, item_id: int):
+        line = svc.db.purchase_line(item_id)
+        if line is not None and line["receipt_id"] == rid:
+            svc.db.delete_line(item_id)
+            await svc.publish_sensors()
+        return to(request, f"receipts/{rid}")
+
+    @app.post("/receipts/{rid}/delete")
+    async def receipt_delete(request: Request, rid: int):
+        svc.db.delete_receipt(rid)
+        await svc.publish_sensors()
+        return to(request, "history")
 
     @app.post("/receipts")
     async def upload(request: Request, files: list[UploadFile] = File(...), store: str = Form(""),

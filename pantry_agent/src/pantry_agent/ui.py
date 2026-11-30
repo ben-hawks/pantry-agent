@@ -154,6 +154,9 @@ body.dragging-meal,body.dragging-meal *{cursor:grabbing!important}
 fieldset.modes{border:0;padding:0;margin:12px 0 0;display:grid;gap:6px}
 .planbar{display:grid;gap:8px;margin:4px 0 12px}
 .planbar .row{justify-content:flex-end}
+.made-q{gap:6px}.made-q .on{outline:2px solid var(--accent)}
+.past-meal .stack{display:grid;gap:6px;justify-items:end}
+.rline{display:grid;gap:6px}.rline .qty{width:76px}
 .decide{display:grid;grid-template-columns:1.5fr 1fr 1.3fr;gap:8px;margin-top:12px}
 .decide button{width:100%;justify-content:center;white-space:nowrap}
 .field{font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg)}

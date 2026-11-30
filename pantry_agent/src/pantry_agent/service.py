@@ -184,6 +184,58 @@ class PantryService:
                                            f"{datetime.now().strftime('%b %d %H:%M')}")
         return added
 
+    # ---- fixing history ----------------------------------------------------------
+
+    async def product_for(self, name: str, store: str = "manual") -> int:
+        """The pantry item called `name`, creating it (classified by Claude, or plain defaults)."""
+        from .models import NormalizedProduct
+        name = " ".join((name or "").split())
+        if not name:
+            raise ValueError("an item needs a name")
+        existing = self.db.product_by_exact_name(name)
+        if existing:
+            return existing["id"]
+        guess = None
+        try:
+            batch = await asyncio.to_thread(self.claude.normalize, store, [name], self.db.product_names())
+            guess = next(iter(batch.products), None)
+        except Exception:
+            log.exception("couldn't classify %r; using defaults", name)
+        where = guess.storage if guess else "fridge"
+        return self.db.upsert_product(store, NormalizedProduct(
+            raw_name=name, canonical_name=name, category=guess.category if guess else "other",
+            is_food=guess.is_food if guess else True, storage=where,
+            shelf_life_days=guess.shelf_life_days if guess else self.DEFAULT_SHELF_LIFE[where],
+            opened_shelf_life_days=guess.opened_shelf_life_days if guess else None,
+            servings_per_unit=guess.servings_per_unit if guess else None, unit=guess.unit if guess else None))
+
+    async def fix_receipt_line(self, item_id: int, *, product: str | None = None,
+                               quantity: float | None = None) -> str:
+        """Correct one line of a past receipt. Pointing it at a different pantry item also
+        teaches Pantry Agent that name for that store, so future receipts map right."""
+        line = self.db.purchase_line(item_id)
+        if line is None:
+            raise ValueError("no such receipt line")
+        if quantity is not None and not 0 < quantity <= 999:
+            raise ValueError("quantity must be more than 0")
+        pid = None
+        if product is not None and product.strip():
+            pid = await self.product_for(product, line["store"])
+            self.db.set_alias(line["store"], line["raw_name"], pid)
+        self.db.update_line(item_id, quantity=quantity, product_id=pid)
+        await self.publish_sensors()
+        return f"{line['raw_name']}: saved"
+
+    async def edit_receipt(self, rid: int, *, store: str, purchased_at: str) -> None:
+        if store not in ("aldi", "walmart", "costco", "other"):
+            raise ValueError("store must be aldi, walmart, costco or other")
+        try:
+            day = date.fromisoformat(purchased_at).isoformat()
+        except ValueError:
+            raise ValueError("date must be YYYY-MM-DD") from None
+        self.db.update_receipt(rid, store=store, purchased_at=day)
+        await self.publish_sensors()
+
     def check_off_list(self, product_ids: set[int], *, raw_names: set[str] = frozenset(), store: str = "",
                        purchased_at: str | None = None) -> list[str]:
         """Things just bought come off the Shop list. Matches by pantry item, by name, or by the
@@ -627,12 +679,17 @@ class PantryService:
             return f"that meal was {row['status']}, not on the plan"
         if rating is not None:
             self.db.rate_suggestion(sid, max(1, min(5, rating)))
+        changed = ""
         if row["made"] is not None:
-            return "already recorded" + (f"; rated {rating}" if rating is not None else "")
+            if bool(row["made"]) == made:
+                return "already recorded" + (f"; rated {rating}" if rating is not None else "")
+            # Changing the answer (e.g. it was assumed made, but it wasn't): undo the old one first.
+            self.db.undo_meal_effects(sid)
+            changed = "changed: "
         self.db.set_meal_field(sid, made=int(made), made_at=self.now().isoformat(timespec="seconds"), made_by=by)
         if not made:
             await self.publish_sensors()
-            return "noted: not made, so its ingredients are still available"
+            return changed + "noted: not made, so its ingredients are still available"
         used, unknown = [], []
         for name in idea.uses_up:
             pid = self.db.find_product(name)
@@ -658,7 +715,7 @@ class PantryService:
                 used.append(f"{amount} of {item.name} ({left:g}{' ' + item.unit if item.unit else ''} left)")
         if unknown:
             log.info("meal %s: no single pantry match for %s", sid, unknown)
-        if by != "auto" and rating is None and row["rating"] is None:
+        if by != "auto" and rating is None and row["rating"] is None and not row["rating_asked_at"]:
             if await self._notify_all(f"How was {idea.name}?", "Your answer helps pick future meals.",
                                       actions=[{"action": f"{ACTION_PREFIX}RATE5_{sid}", "title": "Loved it"},
                                                {"action": f"{ACTION_PREFIX}RATE3_{sid}", "title": "It was OK"},
@@ -666,7 +723,19 @@ class PantryService:
                                       tag=f"pantry-meal-{sid}"):
                 self.db.set_meal_field(sid, rating_asked_at=self.now().isoformat(timespec="seconds"))
         await self.publish_sensors()
-        return "noted: made" + (f"; marked used: {', '.join(used)}" if used else "")
+        return changed + "noted: made" + (f"; marked used: {', '.join(used)}" if used else "")
+
+    async def reset_meal(self, sid: int) -> str:
+        """Back to 'not answered yet', undoing what an earlier answer did to the pantry. It isn't
+        asked about again, but is assumed made after assume_meal_made_after_hours as usual."""
+        found = self.db.get_suggestion(sid)
+        if not found or found[0]["status"] != "accepted":
+            return "not a planned meal"
+        self.db.undo_meal_effects(sid)
+        self.db.set_meal_field(sid, made=None, made_at=None, made_by=None,
+                               followup_sent_at=self.now().isoformat(timespec="seconds"))
+        await self.publish_sensors()
+        return "reset: not answered yet"
 
     async def meal_followups(self) -> None:
         """The morning after a planned meal, ask whether it was made; with no answer

@@ -523,9 +523,60 @@ class Database:
 
     def product_purchases(self, pid: int) -> list[sqlite3.Row]:
         return self.query(
-            "SELECT i.id AS item_id, i.quantity, i.raw_name, r.purchased_at, r.store, r.source "
+            "SELECT i.id AS item_id, i.quantity, i.raw_name, r.purchased_at, r.store, r.source, r.id AS receipt_id "
             "FROM purchase_items i JOIN receipts r ON r.id = i.receipt_id WHERE i.product_id = ? "
             "ORDER BY r.purchased_at DESC, i.id DESC", (pid,))
+
+    # ---- editing history ----------------------------------------------------
+
+    def receipt(self, rid: int) -> sqlite3.Row | None:
+        rows = self.query("SELECT * FROM receipts WHERE id = ?", (rid,))
+        return rows[0] if rows else None
+
+    def receipt_lines(self, rid: int) -> list[sqlite3.Row]:
+        return self.query("SELECT i.*, p.name AS product, p.unit AS unit FROM purchase_items i "
+                          "LEFT JOIN products p ON p.id = i.product_id WHERE i.receipt_id = ? ORDER BY i.id", (rid,))
+
+    def purchase_line(self, item_id: int) -> sqlite3.Row | None:
+        rows = self.query("SELECT i.*, r.store AS store FROM purchase_items i JOIN receipts r ON r.id = i.receipt_id "
+                          "WHERE i.id = ?", (item_id,))
+        return rows[0] if rows else None
+
+    def update_receipt(self, rid: int, *, store: str, purchased_at: str) -> None:
+        try:
+            self.execute("UPDATE receipts SET store = ?, purchased_at = ? WHERE id = ?", (store, purchased_at, rid))
+        except sqlite3.IntegrityError:
+            raise ValueError("there's already a receipt with that order number at that store") from None
+
+    def update_line(self, item_id: int, *, quantity: float | None = None, product_id: int | None = None) -> None:
+        if quantity is not None:
+            self.execute("UPDATE purchase_items SET quantity = ? WHERE id = ?", (quantity, item_id))
+        if product_id is not None:
+            self.execute("UPDATE purchase_items SET product_id = ? WHERE id = ?", (product_id, item_id))
+
+    def delete_line(self, item_id: int) -> None:
+        self.execute("DELETE FROM purchase_items WHERE id = ?", (item_id,))
+
+    def delete_receipt(self, rid: int) -> None:
+        self.execute("DELETE FROM receipts WHERE id = ?", (rid,))  # its lines go with it (cascade)
+
+    def set_alias(self, store: str, raw_name: str, product_id: int) -> None:
+        self.execute("INSERT OR REPLACE INTO product_aliases (store, raw_name, product_id) VALUES (?, ?, ?)",
+                     (store, raw_name, product_id))
+
+    def product_corrections(self, pid: int) -> list[dict]:
+        """Corrections to one item, newest first: used up / tossed / still have, and 'N left'."""
+        rows = [{"table": "adjustments", **dict(r)} for r in self.query(
+            "SELECT id, at, kind, note, created_at FROM adjustments WHERE product_id = ?", (pid,))]
+        rows += [{"table": "quantity_adjustments", "kind": "set_qty", **dict(r)} for r in self.query(
+            "SELECT id, at, quantity, note, created_at FROM quantity_adjustments WHERE product_id = ?", (pid,))]
+        return sorted(rows, key=lambda r: (r["at"], r.get("created_at") or ""), reverse=True)
+
+    def delete_correction(self, table: str, cid: int, pid: int) -> bool:
+        if table not in ("adjustments", "quantity_adjustments"):
+            return False
+        with self._lock, self._conn:
+            return self._conn.execute(f"DELETE FROM {table} WHERE id = ? AND product_id = ?", (cid, pid)).rowcount > 0
 
     def delete_manual_purchase(self, item_id: int) -> bool:
         """Undo a manual add. Receipt-based purchases can't be deleted this way."""
@@ -536,9 +587,22 @@ class Database:
         self.execute("DELETE FROM receipts WHERE id = ?", (rows[0]["id"],))  # cascades to the line
         return True
 
-    def meals_awaiting_outcome(self, before: str) -> list[sqlite3.Row]:
+    def meals_awaiting_outcome(self, before: str, through: str | None = None) -> list[sqlite3.Row]:
+        """Planned meals nobody has reported on, dated before `before` (or up to and including
+        `through`, so tonight's dinner can be confirmed tonight)."""
+        if through is not None:
+            return self.query("SELECT * FROM meal_suggestions WHERE status = 'accepted' AND made IS NULL "
+                              "AND date <= ? ORDER BY date", (through,))
         return self.query("SELECT * FROM meal_suggestions WHERE status = 'accepted' AND made IS NULL "
                           "AND date < ? ORDER BY date", (before,))
+
+    def undo_meal_effects(self, sid: int) -> int:
+        """Remove the pantry corrections a made meal applied (used up / amounts taken)."""
+        like = f"meal {sid}: %"
+        with self._lock, self._conn:
+            n = self._conn.execute("DELETE FROM adjustments WHERE note LIKE ?", (like,)).rowcount
+            n += self._conn.execute("DELETE FROM quantity_adjustments WHERE note LIKE ?", (like,)).rowcount
+        return n
 
     def update_suggestion_payload(self, sid: int, idea: MealIdea) -> None:
         self.execute("UPDATE meal_suggestions SET payload = ? WHERE id = ?", (idea.model_dump_json(), sid))

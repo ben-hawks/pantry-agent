@@ -125,7 +125,7 @@ async def test_panel_and_duet_tools(svc):  # noqa: F811
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(svc)), base_url="http://p") as http:
         page = (await http.get("/history")).text
         assert f'action="meals/{sid}/made?next=history"' in page and f'action="meals/{upcoming}/made' not in page
-        assert "upcoming" in page and 'id="confirm"' in page
+        assert 'id="confirm"' in page  # upcoming meals stay on the Meals tab, not in History
 
     mcp = build_mcp(svc)
     res = await mcp.call_tool("meals_to_confirm", {})
