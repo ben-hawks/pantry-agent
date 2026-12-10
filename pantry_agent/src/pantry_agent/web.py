@@ -165,7 +165,12 @@ def _meal_card(svc: PantryService, row, status_by_name: dict[str, str], today: d
         label = f' <span class="amt">· {e(amount)}</span>' if amount else ""
         title = ' title="Uses it up"' if amount == "all" else (f' title="Uses {e(amount)}"' if amount else "")
         chips.append(f'<span class="chip {cls}"{title}>{e(name)}{label}{mark}</span>')
-    buy = f'<div class="buy">\U0001F6D2 Need to buy: {e(", ".join(idea.missing_items))}</div>' if idea.missing_items else ""
+    listed = svc.on_shop_list()
+    new = [m for m in idea.missing_items if m.lower() not in listed]
+    have = [m for m in idea.missing_items if m.lower() in listed]
+    buy = ((f'<div class="buy">\U0001F6D2 Need to buy: {e(", ".join(new))}'
+            + (f' <span class="muted">(already on the list: {e(", ".join(have))})</span>' if have else "") + "</div>")
+           if new else (f'<div class="buy muted">\U0001F6D2 Everything it needs is already on the list</div>' if have else ""))
     votes = ""
     people = svc.s.mcp.names
     got = svc.db.votes(sid)
@@ -1058,7 +1063,10 @@ def create_app(svc: PantryService) -> FastAPI:
             <input name="instructions" class="field" maxlength="300" autocomplete="off"
               placeholder="Anything special this time? e.g. no fish, quick meals, use the chicken"
               aria-label="One-off instructions for this run">
-            <div class="row">{_job_submit(svc, "plan_week", "\U0001F5D3️ Plan next week", "Planning next week…", "")}
+            <div class="row"><select name="meals" class="field" aria-label="How many meals for next week">
+                <option value="">Every open slot</option><option value="3">3 meals</option>
+                <option value="4">4 meals</option><option value="5">5 meals</option></select>
+              {_job_submit(svc, "plan_week", "\U0001F5D3️ Plan next week", "Planning next week…", "")}
               {_job_submit(svc, "suggest", "✨ Suggest meals", "Thinking up meals…", "primary")}</div>
             {"".join(f'<span class="muted small-note">Last {lbl} failed: {e(svc.job_errors[j])}</span>'
                      for j, lbl in (("plan_week", "plan"), ("suggest", "run"))
@@ -1577,17 +1585,20 @@ def create_app(svc: PantryService) -> FastAPI:
         return to(request, "receipts/scan")
 
     jobs = {"suggest": lambda: svc.suggest_meals_for(job_note.get("suggest", "")),
-            "plan_week": lambda: svc.plan_week(job_note.get("plan_week", "")),
+            "plan_week": lambda: svc.plan_week(job_note.get("plan_week", ""), job_meals.get("plan_week")),
             "deals": lambda: svc.refresh_deals(force=True), "email": lambda: svc.ingest_email(),
             "costco": lambda: svc.ingest_costco(), "scans": lambda: svc.ingest_scans()}
 
     job_note: dict[str, str] = {}  # one-off instructions for the run being started
+    job_meals: dict[str, int | None] = {}  # how many meals Plan next week should suggest
 
     @app.post("/run/{job}")
     async def run(request: Request, job: str):
         if job in jobs:
             form = await request.form()
             job_note[job] = str(form.get("instructions") or "").strip()[:300]
+            count = str(form.get("meals") or "")
+            job_meals[job] = int(count) if count.isdigit() and 0 < int(count) <= 21 else None
             _background(svc, job, jobs[job])
         return back(request)
 

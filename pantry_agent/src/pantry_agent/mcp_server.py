@@ -345,9 +345,12 @@ def build_mcp(svc: PantryService, provider: PantryOAuthProvider | None = None) -
                           "groceries. Ideas then show in list_meal_ideas for the household to answer (accepting "
                           "one puts its missing ingredients on the Shop list); suggested groceries are in "
                           "get_cart_list under `suggested` until answered with answer_grocery_suggestions. "
-                          "`instructions` are one-off wishes for this run ('no fish', 'quick meals'). Takes a minute or two.")
-    async def plan_next_week(instructions: str = "") -> dict[str, Any]:
-        return await svc.run_locked("plan_week", lambda: svc.plan_week(instructions))
+                          "`instructions` are one-off wishes for this run ('no fish', 'quick meals'); `meals` asks for just that "
+                          "many (spread across the week) instead of every open slot. Meals take what's already on "
+                          "the Shop list into account. Takes a minute or two.")
+    async def plan_next_week(instructions: str = "", meals: int | None = None) -> dict[str, Any]:
+        n = meals if meals and 0 < meals <= 21 else None
+        return await svc.run_locked("plan_week", lambda: svc.plan_week(instructions, n))
 
     @mcp.tool(description="Accept or decline suggested groceries (ids from get_cart_list's `suggested`). "
                           "Accepted ones go on this week's cart list. Ask your person first.")

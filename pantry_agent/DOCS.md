@@ -166,8 +166,8 @@ Each item shows the name from your last receipt, e.g. "Friendly Farms 2% Milk", 
 
 **One-off wishes.** Above the Plan next week and Suggest meals buttons there's a box for this run only: "no fish", "quick weeknight meals", "use up the chicken". It's not saved; for lasting preferences use `household_notes`. Your Claude can pass the same with `instructions`.
 
-**Planning next week.** **🗓️ Plan next week** (Meals or Shop tab, or ask your Claude) has Claude suggest a meal for every open slot next Monday to Sunday, and a few extra groceries (staples, breakfast basics, regular buys).
-- Accepting a meal puts its missing ingredients on the Shop list straight away.
+**Planning next week.** **🗓️ Plan next week** (Meals or Shop tab, or ask your Claude) has Claude suggest meals for next Monday to Sunday (every open slot, or pick 3, 4 or 5 meals spread across the week), and a few extra groceries (staples, breakfast basics, regular buys).
+- Claude knows what's already on the Shop list and counts it as coming, so a meal's "need to buy" is only what you'd still add (the card notes anything already listed). Accepting a meal puts those on the Shop list straight away.
 - Suggested groceries wait in **Suggested for next week** on the Shop tab until you tap **Add** (or **Add all**) or **No thanks**.
 - Nothing reaches the cart prompt until it's accepted.
 

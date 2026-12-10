@@ -149,9 +149,11 @@ class Claude:
                            content=[{"type": "text", "text": text}], timeout=120)
 
     def plan_menu(self, *, pantry: str, preferences: str, recent_meals: str, slots: list[str],
-                  household_notes: str, note: str = "", cookbook: str = "") -> MenuPlan:
+                  household_notes: str, note: str = "", cookbook: str = "", on_list: str = "") -> MenuPlan:
         text = (
             f"<pantry>\n{pantry}\n</pantry>\n\n<preferences>\n{preferences}\n</preferences>\n\n"
+            + (f"<already_on_the_shopping_list>\nBeing bought this week: count these as available and leave them "
+               f"out of missing_items.\n{on_list}\n</already_on_the_shopping_list>\n\n" if on_list else "")
             + (f"<household_cookbook>\nRecipes they've saved. When one fits a slot well, use it with its "
                f"exact name; don't lean on them every time.\n{cookbook}\n</household_cookbook>\n\n"
                if cookbook else "") +

@@ -379,14 +379,20 @@ class PantryService:
 
     async def suggest_meals(self, dates: list[str] | None = None, limit: int | None = None,
                             note: str = "", notify_each: bool = True,
-                            meal_types: list[str] | None = None) -> list[int]:
+                            meal_types: list[str] | None = None, spread: bool = False) -> list[int]:
         today = date.today()
         self.db.expire_stale_suggestions(today.isoformat())
         dates = dates or [(today + timedelta(days=d)).isoformat() for d in range(1, self.s.plan_days_ahead + 1)]
         filled = await self.beacon.filled_slots(dates)
         pending = {(r["date"], r["meal_type"]) for r in self.db.suggestions("pending")}
         open_slots = [f"{d} {mt}" for d in dates for mt in (meal_types or self.s.meal_types)
-                      if (d, mt) not in filled and (d, mt) not in pending][: limit or self.s.suggestions_per_run]
+                      if (d, mt) not in filled and (d, mt) not in pending]
+        want = limit or self.s.suggestions_per_run
+        if spread and 0 < want < len(open_slots):  # a few meals across the week, not the first few days
+            step = len(open_slots) / want
+            open_slots = [open_slots[int(i * step + step / 2)] for i in range(want)]
+        else:
+            open_slots = open_slots[:want]
         if not open_slots:
             log.info("no open meal slots on %s..%s", dates[0], dates[-1])
             return []
@@ -396,7 +402,8 @@ class PantryService:
             self.claude.plan_menu, pantry=self.pantry_for_planning(items),
             preferences=preferences.preference_summary(self.db, items),
             recent_meals=preferences.recent_meals(self.db), slots=open_slots,
-            household_notes=self.s.household_notes, note=note, cookbook=self.cookbook_summary())
+            household_notes=self.s.household_notes, note=note, cookbook=self.cookbook_summary(),
+            on_list=self.shopping_list_summary())
         wanted, chosen = {tuple(s.split(" ", 1)) for s in open_slots}, []
         for m in menu.ideas:  # one idea per requested slot
             if (m.date, m.meal_type) in wanted:
@@ -512,8 +519,16 @@ class PantryService:
         """Suggest meals with one-off instructions ("no fish", "quick meals this week")."""
         return await self.suggest_meals(note=self._asked(instructions).strip())
 
-    async def plan_week(self, instructions: str = "") -> dict:
-        """Meal ideas for every open slot next week, plus suggested groceries for the Shop list.
+    def shopping_list_summary(self) -> str:
+        """What's already being bought (needed or in a cart), for planning prompts."""
+        return "\n".join(f"- {r['name']}" for r in self.db.shopping_items() if r["status"] in ("needed", "added"))
+
+    def on_shop_list(self) -> set[str]:
+        return {r["name"].lower() for r in self.db.shopping_items() if r["status"] in ("needed", "added")}
+
+    async def plan_week(self, instructions: str = "", meals: int | None = None) -> dict:
+        """Meal ideas for next week (every open slot, or `meals` of them spread across the week),
+        plus suggested groceries for the Shop list.
         Accepting a meal puts its missing ingredients on the list; suggested groceries wait for
         a yes on the Shop tab (or from someone's Claude)."""
         today = self.now().date()
@@ -528,7 +543,8 @@ class PantryService:
         sale_note = (f"\n\nOn sale this week (build meals around these where it fits, to save money):\n{on_sale}"
                      if on_sale else "")
         ids = await self.suggest_meals(
-            dates=dates, limit=7 * len(self.s.meal_types), notify_each=False,
+            dates=dates, limit=meals if meals and meals > 0 else 7 * len(self.s.meal_types), spread=bool(meals),
+            notify_each=False,
             note=(f"Today is {today.isoformat()}; these meals are for next week. Only count pantry items that "
                   "will still be good on the meal's date. Vary the week: different proteins and cuisines, "
                   "and reuse ingredients across meals where it helps use up a pack." + sale_note
