@@ -148,7 +148,8 @@ body.dragging-meal,body.dragging-meal *{cursor:grabbing!important}
 .shot{position:relative;flex:0 0 auto;width:72px;height:96px;border-radius:10px;overflow:hidden;border:1px solid var(--line);
   background:var(--card2);display:flex;align-items:center;justify-content:center;font-size:11px;text-align:center}
 .shot img{width:100%;height:100%;object-fit:cover}
-.shot .n{position:absolute;left:4px;top:4px;background:var(--accent);color:#fff;border-radius:8px;padding:0 6px;font-size:12px}
+.shot .n{position:absolute;left:0;right:0;bottom:0;background:var(--accent);color:#fff;padding:2px 0;font-size:11px;
+  text-align:center;opacity:.92}
 .shot .x{position:absolute;right:3px;top:3px;width:22px;height:22px;min-width:0;min-height:0;padding:0;border-radius:50%;
   font-size:14px;line-height:1;background:rgba(0,0,0,.55);color:#fff;border:0;display:flex;align-items:center;justify-content:center}
 fieldset.modes{border:0;padding:0;margin:12px 0 0;display:grid;gap:6px}
@@ -157,6 +158,14 @@ fieldset.modes{border:0;padding:0;margin:12px 0 0;display:grid;gap:6px}
 .made-q{gap:6px}.made-q .on{outline:2px solid var(--accent)}
 .past-meal .stack{display:grid;gap:6px;justify-items:end}
 .rline{display:grid;gap:6px}.rline .qty{width:76px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.segbtn{display:grid;gap:2px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;cursor:pointer;background:var(--card)}
+.segbtn input{position:absolute;opacity:0;pointer-events:none}
+.segbtn span{font-size:12px;color:var(--muted)}
+.segbtn.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--card2)}
+.segbtn:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.shots.joined{gap:2px}.shots.joined .shot{border-radius:4px}
+.shots.joined .shot:first-child{border-radius:10px 4px 4px 10px}.shots.joined .shot:last-child{border-radius:4px 10px 10px 4px}
 .decide{display:grid;grid-template-columns:1.5fr 1fr 1.3fr;gap:8px;margin-top:12px}
 .decide button{width:100%;justify-content:center;white-space:nowrap}
 .field{font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg)}

@@ -82,7 +82,7 @@ async def test_upload_modes_and_page(svc, tmp_path):  # noqa: F811
     async with panel(svc) as http:
         page = (await http.get("/receipts/scan")).text
         assert 'id="snap"' in page and "multiple" in page and '<option value="costco">Costco</option>' in page
-        assert 'href="../pantry"' in page and "One long receipt" in page
+        assert 'href="../pantry"' in page and "One receipt" in page and "long receipt in parts" in page
         assert 'href="receipts/scan"' in (await http.get("/pantry")).text
         assert 'name="files"' in (await http.get("/settings")).text
 

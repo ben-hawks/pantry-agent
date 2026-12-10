@@ -119,11 +119,13 @@ Your Claude can also look up and fix pantry details in chat. `get_pantry` shows 
 
 ## Scanning receipts
 
-**🧾 Receipt** (Pantry tab, or Settings → Receipts) opens the receipt scanner.
+**🧾 Receipt** (Pantry tab, or Settings → Receipts) opens the receipt scanner. First choose **One receipt** (one photo, or a long receipt in parts) or **Several receipts** (each photo or file is its own receipt); the page labels photos as "Part 1, 2…" or "Receipt 1, 2…" to match.
 - **From:** pick the store (ALDI, Walmart, Costco, elsewhere), or let Claude work it out.
 - **📸 Capture** takes a photo from the live camera. For a long receipt, capture it in sections, top to bottom, with a little overlap. The sections are sent together and read as **one** receipt, so nothing needs stitching.
 - **Take a photo** and **Choose files** (several at once, photos or PDFs) work too. With more than one, choose "one long receipt" or "separate receipts".
 - Big photos are shrunk and straightened before reading. Results show under **Recent**: how many items went into the pantry, or why a receipt couldn't be read.
+
+**Read wrong?** Each result under **Recent** has **Fix it** (correct lines, store or date) and **Delete & rescan**. Deleting a receipt, from there or from History, takes its items out of the pantry and puts anything it checked off back on the Shop list. A deleted emailed or Costco receipt isn't re-imported later.
 
 **The Shop list checks itself off:** when any receipt comes in (scanned, emailed or from Costco), or you add or scan something by hand, matching Shop list items are marked bought and taken off the list. Receipts dated before an item went on the list don't count, so an old emailed receipt can't clear this week's list.
 

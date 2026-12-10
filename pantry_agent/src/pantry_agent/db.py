@@ -140,6 +140,14 @@ CREATE TABLE IF NOT EXISTS cookbook (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+-- Receipts the household deleted (wrong or duplicate). Email and Costco imports look back over
+-- past orders, so without this a deleted receipt would come straight back.
+CREATE TABLE IF NOT EXISTS deleted_receipts (
+    store TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (store, external_id)
+);
 CREATE TABLE IF NOT EXISTS store_prefs (
     name TEXT PRIMARY KEY,           -- lower-case item name
     store TEXT NOT NULL,
@@ -190,6 +198,7 @@ class Database:
         "adjustments": {"created_at": "TEXT"},  # orders same-day corrections
         "products": {"unit": "TEXT"},  # optional: what quantities count, e.g. "lb", "breasts"
         "purchase_items": {"weight_lb": "REAL"},  # weighed items (from 0.13.0 on)
+        "shopping_items": {"bought_receipt_id": "INTEGER"},  # the receipt that checked it off
         "meal_suggestions": {
             "made": "INTEGER",            # 1 made, 0 not made, NULL not known yet
             "made_at": "TEXT",
@@ -557,8 +566,27 @@ class Database:
     def delete_line(self, item_id: int) -> None:
         self.execute("DELETE FROM purchase_items WHERE id = ?", (item_id,))
 
-    def delete_receipt(self, rid: int) -> None:
-        self.execute("DELETE FROM receipts WHERE id = ?", (rid,))  # its lines go with it (cascade)
+    def delete_receipt(self, rid: int) -> list[str]:
+        """Delete a receipt and its lines. Shop list items it checked off go back on the list
+        (returned by name). Imported receipts are remembered so the next import doesn't bring
+        them back; a deleted scan can simply be scanned again."""
+        r = self.receipt(rid)
+        if r is None:
+            return []
+        back = [row["name"] for row in self.query(
+            "SELECT name FROM shopping_items WHERE bought_receipt_id = ? AND status = 'bought'", (rid,))]
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE shopping_items SET status = 'needed', archived_at = NULL, note = NULL, "
+                               "bought_receipt_id = NULL WHERE bought_receipt_id = ? AND status = 'bought'", (rid,))
+            if r["source"] not in ("scan", "manual"):
+                self._conn.execute("INSERT OR REPLACE INTO deleted_receipts (store, external_id, at) VALUES (?, ?, ?)",
+                                   (r["store"], r["external_id"], _now()))
+            self._conn.execute("DELETE FROM receipts WHERE id = ?", (rid,))  # its lines go with it (cascade)
+        return back
+
+    def receipt_deleted(self, store: str, external_id: str) -> bool:
+        return bool(self.query("SELECT 1 FROM deleted_receipts WHERE store = ? AND external_id = ?",
+                               (store, external_id)))
 
     def set_alias(self, store: str, raw_name: str, product_id: int) -> None:
         self.execute("INSERT OR REPLACE INTO product_aliases (store, raw_name, product_id) VALUES (?, ?, ?)",

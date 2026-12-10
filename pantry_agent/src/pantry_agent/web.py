@@ -512,14 +512,21 @@ RECEIPT_JS = """
 let stream=null,shots=[];
 function el(tag,text,attrs){const e=document.createElement(tag);if(text!=null)e.textContent=text;
   for(const k in attrs||{})e.setAttribute(k,attrs[k]);return e;}
-function render(){const box=$('shots');box.replaceChildren();
+const mode=()=>document.querySelector('[name=mode]:checked').value;
+function render(){const box=$('shots');box.replaceChildren();const one=mode()==='one',n=shots.length;
+  box.classList.toggle('joined',one&&n>1);
   shots.forEach((s,i)=>{const d=el('div',null,{class:'shot'});
     if(s.url){d.append(el('img',null,{src:s.url,alt:'Photo '+(i+1)}));}else{d.append(el('span','📄 '+s.name,{class:'pdf'}));}
-    d.append(el('b',String(i+1),{class:'n'}));
+    if(!(one&&n<2))d.append(el('b',(one?'Part ':'Receipt ')+(i+1),{class:'n'}));
     const x=el('button','×',{type:'button',class:'x','aria-label':'Remove photo '+(i+1)});
     x.onclick=()=>{if(s.url)URL.revokeObjectURL(s.url);shots.splice(i,1);render();};d.append(x);box.append(d);});
-  $('send').disabled=!shots.length;$('modebox').hidden=shots.length<2;
-  $('send').textContent=shots.length<2?'Read receipt':($('one').checked?'Read as one receipt ('+shots.length+' photos)':'Read '+shots.length+' receipts');}
+  $('send').disabled=!n;
+  $('send').textContent=one?(n>1?'Read receipt ('+n+' parts)':'Read receipt'):(n===1?'Read 1 receipt':'Read '+n+' receipts');
+  $('guide').textContent=one
+    ?(n===0?'Take one photo, or for a long receipt capture it in parts from top to bottom, overlapping a little.'
+      :n===1?'1 photo. Long receipt? Capture the next part; otherwise tap Read receipt.'
+      :n+' parts of one receipt, read together top to bottom.')
+    :(n===0?'Each photo or file becomes its own receipt.':n+(n===1?' receipt':' separate receipts')+', each read on its own.');}
 function add(blob,name){shots.push({blob,name,url:blob.type.startsWith('image/')?URL.createObjectURL(blob):null});render();
   $('shots').lastChild&&$('shots').lastChild.scrollIntoView({behavior:'smooth',block:'nearest',inline:'end'});}
 function noCamera(msg){$('nocammsg').textContent=msg;$('nocam').hidden=false;$('view').hidden=true;$('snap').hidden=true;
@@ -540,10 +547,11 @@ async function capture(){const v=$('video');if(!stream||v.readyState<2)return;$(
   }finally{$('snap').disabled=false;}}
 $('snap').onclick=capture;
 for(const id of ['photo','files'])$(id).onchange=()=>{for(const f of $(id).files)add(f,f.name);$(id).value='';};
-for(const r of document.querySelectorAll('[name=mode]'))r.onchange=render;
+for(const r of document.querySelectorAll('[name=mode]'))r.onchange=()=>{
+  document.querySelectorAll('.segbtn').forEach(l=>l.classList.toggle('on',l.querySelector('input').checked));render();};
 $('send').onclick=async()=>{const b=$('send');b.disabled=true;b.setAttribute('aria-busy','true');b.textContent='Uploading…';
   const fd=new FormData();shots.forEach(s=>fd.append('files',s.blob,s.name));fd.append('store',$('store').value);
-  fd.append('mode',$('one').checked?'one':'separate');
+  fd.append('mode',mode());
   try{const r=await fetch('../receipts',{method:'POST',body:fd,headers:{'X-Requested-With':'fetch'}});
     if(!r.ok)throw new Error(r.status);shots=[];location.reload();}
   catch(e){b.removeAttribute('aria-busy');b.disabled=false;render();alert("Upload failed; try again.");}};
@@ -569,8 +577,14 @@ def _receipt_results(svc: PantryService) -> str:
             body = f'{r["items"]} item{"s" if r["items"] != 1 else ""} added to the pantry'
             if r["checked_off"]:
                 body += f' · checked off the Shop list: {e(", ".join(r["checked_off"]))}'
+        rid = r.get("receipt_id")
+        acts = (f'<span class="row"><a class="btn small ghost" href="{rid}">Fix it</a>'
+                f'<form method="post" action="{rid}/delete?next=scan" onsubmit="return confirm(\'Delete this receipt? '
+                f'Its items come out of the pantry and anything it checked off goes back on the Shop list.\')">'
+                f'<button class="small ghost">Delete &amp; rescan</button></form></span>') \
+            if rid and svc.db.receipt(rid) else ""
         rows.append(f'<div class="card entry"><span><b>{e(r["title"])}</b> <span class="muted">'
-                    f'{r["parts"]} photo{"s" if r["parts"] != 1 else ""} · {e(when)}</span><br>{body}</span></div>')
+                    f'{r["parts"]} photo{"s" if r["parts"] != 1 else ""} · {e(when)}</span><br>{body}</span>{acts}</div>')
     return status + ("".join(rows) or '<p class="muted">Nothing scanned yet.</p>')
 
 
@@ -579,10 +593,14 @@ def _receipt_page(svc: PantryService) -> str:
     return f"""<p style="margin-top:12px"><a href="../pantry">&larr; Pantry</a></p>
       <h2 style="margin-top:6px">\U0001F9FE Scan receipts</h2>
       <div class="card scanner">
-        <label class="form" style="margin-bottom:10px">From <select id="store" class="field">{stores}</select></label>
+        <div class="seg" role="radiogroup" aria-label="What are you scanning?">
+          <label class="segbtn on"><input type="radio" name="mode" value="one" checked>
+            <b>\U0001F9FE One receipt</b><span>One photo, or a long receipt in parts</span></label>
+          <label class="segbtn"><input type="radio" name="mode" value="separate">
+            <b>\U0001F9FE\U0001F9FE Several receipts</b><span>Each photo or file is its own receipt</span></label></div>
+        <label class="form" style="margin:10px 0">From <select id="store" class="field">{stores}</select></label>
         <div class="view rview" id="view" hidden><video id="video" playsinline muted></video><div id="flash"></div></div>
-        <p class="muted rhint">Fill the frame with the receipt. Long one? Capture it in sections, top to bottom,
-          with a little overlap; they're read together as one receipt.</p>
+
         <div id="nocam"><p id="nocammsg" class="muted" style="margin-top:0">Starting the camera…</p></div>
         <div class="row" style="margin-top:12px">
           <button type="button" id="snap" class="primary" hidden>\U0001F4F8 Capture</button>
@@ -591,10 +609,8 @@ def _receipt_page(svc: PantryService) -> str:
           <label class="btn ghost" for="files">\U0001F4C1 Choose files</label>
           <input id="files" type="file" accept="image/*,application/pdf" multiple hidden>
           <a id="fullscreen" class="btn ghost" href="scan" target="_top" hidden>Open full screen</a></div>
+        <p id="guide" class="muted rhint" aria-live="polite"></p>
         <div id="shots" class="shots"></div>
-        <fieldset id="modebox" class="modes" hidden>
-          <label class="check"><input type="radio" name="mode" id="one" value="one" checked> One long receipt (photos in order, top to bottom)</label>
-          <label class="check"><input type="radio" name="mode" value="separate"> Separate receipts, one per photo or file</label></fieldset>
         <div style="margin-top:12px"><button type="button" id="send" class="primary" disabled>Read receipt</button></div>
       </div>
       <h2>Recent</h2>{_receipt_results(svc)}
@@ -731,7 +747,7 @@ def _receipt_detail(svc: PantryService, rid: int, note: str = "") -> str | None:
       <div class="list">{"".join(lines) or '<p class="muted">No lines.</p>'}</div>
       <datalist id="pantrynames">{names}</datalist>
       <form method="post" action="{rid}/delete" style="margin-top:16px"
-        onsubmit="return confirm('Delete this whole receipt? Its items come out of the pantry history.')">
+        onsubmit="return confirm('Delete this whole receipt? Its items come out of the pantry, and anything it checked off goes back on the Shop list.')">
         <button class="ghost">Delete this receipt</button></form>"""
 
 
@@ -1239,8 +1255,8 @@ def create_app(svc: PantryService) -> FastAPI:
             <form method="post" action="receipts" enctype="multipart/form-data" class="row">
               <input type="file" name="files" accept="image/*,application/pdf" multiple required>
               <select name="store" class="field">{"".join(f'<option value="{k}">{v}</option>' for k, v in RECEIPT_STORES)}</select>
-              <select name="mode" class="field"><option value="separate">One receipt per file</option>
-                <option value="one">All files are one receipt</option></select>
+              <select name="mode" class="field"><option value="separate">Each file is its own receipt</option>
+                <option value="one">All files are parts of one long receipt</option></select>
               <button class="primary">Upload</button></form>
             <p class="muted">Photo or PDF of any store receipt. Files dropped in {e(svc.s.receipts_dir)} are read too.</p></div>
           <h2>Email</h2><div class="card stack">{accounts}
@@ -1560,7 +1576,7 @@ def create_app(svc: PantryService) -> FastAPI:
     async def receipt_delete(request: Request, rid: int):
         svc.db.delete_receipt(rid)
         await svc.publish_sensors()
-        return to(request, "history")
+        return to(request, "receipts/scan" if request.query_params.get("next") == "scan" else "history")
 
     @app.post("/receipts")
     async def upload(request: Request, files: list[UploadFile] = File(...), store: str = Form(""),

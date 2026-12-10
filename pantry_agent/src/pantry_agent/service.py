@@ -38,6 +38,7 @@ class PantryService:
         self._lock = asyncio.Lock()  # one ingest/plan job at a time
         self.jobs: dict[str, str] = {}  # name -> 'waiting' | 'running', for the panel's busy buttons
         self.last_checked_off: list[str] = []  # Shop list items the latest receipt checked off
+        self.last_receipt_id: int | None = None
         self.job_errors: dict[str, str] = {}  # name -> why the last run failed
         self.oauth = None  # set when the MCP connector runs (see __main__.serve_mcp)
         self._costco = None  # CostcoClient, created on first use
@@ -52,6 +53,9 @@ class PantryService:
             return None
         store = receipt.store
         external_id = receipt.order_id or fallback_id
+        if source != "scan" and self.db.receipt_deleted(store, external_id):
+            log.info("skipping %s order %s: the household deleted it", store, external_id)
+            return None
         existing = self.db.query(
             "SELECT COUNT(i.id) AS n FROM receipts r LEFT JOIN purchase_items i ON i.receipt_id = r.id "
             "WHERE r.store = ? AND r.external_id = ?", (store, external_id))
@@ -71,10 +75,11 @@ class PantryService:
             for p in batch.products:
                 if p.raw_name in unknown:
                     ids[p.raw_name] = self.db.upsert_product(store, p)
-        self.db.save_receipt(source, external_id, receipt, ids)
+        rid = self.db.save_receipt(source, external_id, receipt, ids)
+        self.last_receipt_id = rid
         self.last_checked_off = self.check_off_list(
             set(ids.values()), raw_names=set(raw), store=store,
-            purchased_at=receipt.purchased_at or self.now().date().isoformat())
+            purchased_at=receipt.purchased_at or self.now().date().isoformat(), receipt_id=rid)
         is_new = not prev_lines
         if self.grocy and is_new:
             await self._mirror_to_grocy(receipt, ids)
@@ -237,7 +242,7 @@ class PantryService:
         await self.publish_sensors()
 
     def check_off_list(self, product_ids: set[int], *, raw_names: set[str] = frozenset(), store: str = "",
-                       purchased_at: str | None = None) -> list[str]:
+                       purchased_at: str | None = None, receipt_id: int | None = None) -> list[str]:
         """Things just bought come off the Shop list. Matches by pantry item, by name, or by the
         search term taken from an earlier receipt. A receipt dated more than a day before an item
         went on the list doesn't count (old email receipts mustn't clear this week's list)."""
@@ -257,7 +262,7 @@ class PantryService:
             if (r["product_id"] in product_ids or r["name"].lower() in names
                     or (r["search_term"] or "").lower() in raws):
                 note = f"bought{' at ' + label if label else ''} {_day(bought_day)}"
-                self.db.update_shopping_item(r["id"], status="bought", note=note,
+                self.db.update_shopping_item(r["id"], status="bought", note=note, bought_receipt_id=receipt_id,
                                              archived_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 done.append(r["name"])
         if done:
@@ -284,14 +289,15 @@ class PantryService:
                 receipt = await asyncio.to_thread(self.claude.extract_receipt_files, ready, label or None)
                 if store and store != "other":
                     receipt.store = store  # the person said where it's from
-                self.last_checked_off = []
+                self.last_checked_off, self.last_receipt_id = [], None
                 n = await self.store_receipt("scan", receipt,
                                              fallback_id=receipt_scan.content_id(b"".join(raw))) or 0
                 added += n
                 where = self.STORE_LABEL.get(receipt.store, "Other store")
                 self._scan_result(f"{where} receipt" + (f", {receipt.purchased_at}" if receipt.purchased_at else ""),
                                   items=n, parts=len(parts), checked_off=self.last_checked_off,
-                                  error="" if n else "no grocery items found (or already added)")
+                                  error="" if n else "no grocery items found (or already added)",
+                                  receipt_id=self.last_receipt_id if n else None)
                 receipt_scan.archive(path, ok=True)
             except Exception as err:
                 log.exception("failed to read receipt %s", path.name)
@@ -300,14 +306,15 @@ class PantryService:
                 receipt_scan.archive(path, ok=False)
         return added
 
-    def _scan_result(self, title: str, *, items: int, parts: int, checked_off: list[str], error: str) -> None:
+    def _scan_result(self, title: str, *, items: int, parts: int, checked_off: list[str], error: str,
+                     receipt_id: int | None = None) -> None:
         """Recent scan outcomes for the receipt scanner page."""
         try:
             recent = json.loads(self.db.get_state("scan_results") or "[]")
         except ValueError:
             recent = []
         recent.insert(0, {"at": self.now().isoformat(timespec="minutes"), "title": title, "items": items,
-                          "parts": parts, "checked_off": checked_off, "error": error})
+                          "parts": parts, "checked_off": checked_off, "error": error, "receipt_id": receipt_id})
         self.db.set_state("scan_results", json.dumps(recent[:8]))
 
     def scan_results(self) -> list[dict]:
